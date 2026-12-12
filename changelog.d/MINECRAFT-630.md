@@ -129,3 +129,9 @@ bump: minor
 - Changed: the surface and underground/overhang passes now share one orchestration for that
   sweep-and-defer discipline, instead of each hand-rolling the same loop, so a fast test exercising
   it is exercising the real production code both passes run, not a separate reimplementation of it.
+- Fixed: the underground/overhang pass's own reads (this column's own top/open/support block
+  states) independently re-resolved this SAME chunk through the level on every single read,
+  instead of through the one chunk reference already resolved once for that whole chunk's resumed
+  work -- the exact per-access re-resolution shape already fixed for the surface pass, just never
+  carried over to this one. Every read and write in this pass now goes through that same
+  already-resolved chunk.

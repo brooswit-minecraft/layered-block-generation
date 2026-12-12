@@ -414,7 +414,7 @@ public final class ChunkSmoothing {
             } else if (!progress.haloDone()) {
                 stepHaloColumn(level, pos, progress);
             } else {
-                if (!stepInteriorColumn(level, pos, progress)) {
+                if (!stepInteriorColumn(level, chunk, pos, progress)) {
                     break; // every remaining interior column's own next transition is currently border-blocked; resume later
                 }
             }
@@ -801,8 +801,18 @@ public final class ChunkSmoothing {
      * directly -- the step index {@code ColumnSweep} hands back on each call IS this column's own
      * next transition index, so a fast test driving {@code tryStep} with a stand-in predicate is
      * exercising the real orchestration, not a parallel reimplementation of it.
+     *
+     * <p>MINECRAFT-630 review (Zippy, comment 58465): a live retest at the ColumnSweep head still
+     * found real server-thread parks joining a Smooth stack to {@code grabChunkFast}. {@link
+     * #smoothTransition}'s own READS (this column's own top/open/support states) went through
+     * {@code level.getBlockState}, independently re-resolving THIS chunk via {@code
+     * Level.getChunkAt} every single read -- the exact same re-resolution-per-access shape
+     * {@link #stepSurfaceColumn} was already fixed for (comment 58320), just never carried over
+     * to this pass. {@code chunk} -- the SAME reference {@link #continueChunk} already resolved
+     * once for this whole call -- is threaded through here too, so every read AND write in this
+     * pass goes through it directly, never back through {@code level}.
      */
-    private static boolean stepInteriorColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress) {
+    private static boolean stepInteriorColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress) {
         return progress.interiorWork.tryStep((col, transitionIndex) -> {
             int dx = col / 16;
             int dz = col % 16;
@@ -819,7 +829,7 @@ public final class ChunkSmoothing {
                     around[a][b] = progress.halo[dx + a][dz + b];
                 }
             }
-            boolean advanced = smoothTransition(level, pos, x, z, dx, dz, around, transitionIndex, own.get(transitionIndex));
+            boolean advanced = smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex, own.get(transitionIndex));
             // This column's own next transition would trigger Sable's own forcing fallback -- leave it
             // pending, try a different column instead.
             return advanced ? ColumnSweep.StepOutcome.ADVANCE : ColumnSweep.StepOutcome.DEFER;
@@ -989,16 +999,25 @@ public final class ChunkSmoothing {
      *         Sable's own forcing fallback for an unready cross-chunk neighbour -- this exact
      *         transition is deferred, UNWRITTEN and un-advanced, for a later retry
      *
-     * <p>MINECRAFT-630 review (comment 58414/58415): this pass used to write straight through
-     * {@link #set} with no readiness check at all, even at a column on this chunk's own edge --
-     * entering the identical {@code LevelChunk.setBlockState -> Sable handleBlockChange ->
+     * <p>MINECRAFT-630 review (comment 58414/58415): this pass used to write straight through a
+     * level-based write with no readiness check at all, even at a column on this chunk's own edge
+     * -- entering the identical {@code LevelChunk.setBlockState -> Sable handleBlockChange ->
      * VoxelNeighborhoodState -> grabChunkFast} path the surface pass's {@link #stepSurfaceColumn}
      * already guards, just unguarded here. The BLOCKED/UNCHANGED outcomes are checked first and
      * always "advance" (there is nothing to write, so nothing for Sable to react to, so no
      * neighbour dependency exists at all); only once a real write is about to happen is {@link
      * #borderNeighboursReady} consulted, and only for a column actually at this chunk's own edge.
+     *
+     * <p>MINECRAFT-630 review (Zippy, comment 58465): every read here (top/open/support states)
+     * and every write now go through {@code chunk} -- the one reference {@link #continueChunk}
+     * already resolved for this whole call -- via {@link #setViaChunk}, instead of independently
+     * re-resolving this SAME chunk through {@code level} on every access (what {@link
+     * #stepSurfaceColumn} was already fixed to avoid). {@code x}/{@code z} are always this
+     * column's own coordinates, inside the one chunk {@code chunk} already is, regardless of
+     * {@code center.topSolidY()}'s depth -- only {@code borderNeighboursReady}'s own neighbour
+     * lookups (for a column actually at the edge) ever need to resolve a DIFFERENT chunk.
      */
-    private static boolean smoothTransition(ServerLevel level, ChunkPos pos, int x, int z, int dx, int dz,
+    private static boolean smoothTransition(ServerLevel level, LevelChunk chunk, ChunkPos pos, int x, int z, int dx, int dz,
             List<Transition>[][] transitionsAround, int index, Transition center) {
         boolean ceiling = center.ceiling();
         int centerOriented = CaveTransitionMath.orient(center.topSolidY(), ceiling) + 1;
@@ -1015,13 +1034,13 @@ public final class ChunkSmoothing {
         }
 
         BlockPos top = new BlockPos(x, center.topSolidY(), z);
-        BlockState topState = level.getBlockState(top);
+        BlockState topState = chunk.getBlockState(top);
         LayeredBlock layered = SmoothMaterials.layeredFor(topState.getBlock());
         SmoothColumnRules.TopKind kind = layered == null ? SmoothColumnRules.TopKind.NONE : SmoothColumnRules.TopKind.PLAIN;
         BlockPos openSide = new BlockPos(x, CaveTransitionMath.orient(centerOriented, ceiling), z);
         BlockPos supportSide = new BlockPos(x, CaveTransitionMath.orient(centerOriented - 2, ceiling), z);
-        boolean coverIsAir = level.getBlockState(openSide).isAir();
-        boolean supported = level.getBlockState(supportSide).canOcclude();
+        boolean coverIsAir = chunk.getBlockState(openSide).isAir();
+        boolean supported = chunk.getBlockState(supportSide).canOcclude();
         SurfaceSmoother.Cell cell = SurfaceSmoother.cellOf(SurfaceSmoother.target(around));
         SmoothColumnRules.Plan plan = SmoothColumnRules.plan(kind, coverIsAir, supported, centerOriented, cell);
         Anchor anchor = ceiling ? Anchor.CEILING : Anchor.FLOOR;
@@ -1035,9 +1054,9 @@ public final class ChunkSmoothing {
 
         switch (plan.outcome()) {
             case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION ->
-                    set(level, openSide, partial(layered, plan.layers(), anchor));
-            case DROP_TO_EMPTY -> set(level, top, Blocks.AIR.defaultBlockState());
-            case DROP_TO_PARTIAL -> set(level, top, partial(layered, plan.layers(), anchor));
+                    setViaChunk(level, chunk, openSide, partial(layered, plan.layers(), anchor));
+            case DROP_TO_EMPTY -> setViaChunk(level, chunk, top, Blocks.AIR.defaultBlockState());
+            case DROP_TO_PARTIAL -> setViaChunk(level, chunk, top, partial(layered, plan.layers(), anchor));
             default -> { }
         }
         return true;
@@ -1062,33 +1081,29 @@ public final class ChunkSmoothing {
      * to load -- while already running ON the main thread, inside this very tick. Confirmed live:
      * a 60-second {@code ServerHangWatchdog} crash with this exact call on the stack. {@code
      * UPDATE_NEIGHBORS} (redstone/observer {@code neighborChanged} notification) was never set by
-     * this call either, before or after; only the shape-update pass needed suppressing.
-     */
-    private static void set(LevelAccessor level, BlockPos pos, BlockState state) {
-        level.setBlock(pos, state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
-    }
-
-    /**
-     * MINECRAFT-630 review (Zippy, comment 58320): a repeat coinstalled playtest, AFTER the
+     * this call either, before or after; only the shape-update pass needed suppressing -- both
+     * flags below exist for exactly this reason, and both passes now share them.
+     *
+     * <p>MINECRAFT-630 review (Zippy, comment 58320): a repeat coinstalled playtest, AFTER the
      * write-count/time budget fix, measured the Sable tick-time stall again -- worse, not better
      * (mean/p99/max all roughly doubled) -- with every sample again joining {@code
      * applySurfacePlan} to Sable's own {@code LevelAccelerator.grabChunkFast}. Throttling HOW MANY
      * writes happen per tick does not reduce how expensive each individual write already is; the
      * actual ask is to avoid the chunk-(re)acquisition that write triggers in the first place.
      *
-     * <p>{@code Level.setBlock(pos, state, flags)} -- what {@link #set} above (still used for the
-     * halo/interior pass, unaffected by this review) delegates to -- independently resolves this
-     * same chunk itself via its own {@code getChunkAt(pos)} before ever touching {@code
-     * LevelChunk.setBlockState}, confirmed against the exact bytecode. For the surface pass, where
-     * {@link #stepSurfaceColumn} (one call per call to {@link #continueChunk}) already resolved
-     * this exact chunk once, every one of THOSE later per-column writes re-resolving it AGAIN is a
-     * separate opportunity for whatever Sable's accelerator wraps around that resolution to run
-     * again. This writes directly against the already-resolved {@code chunk} instead -- {@code
+     * <p>{@code Level.setBlock(pos, state, flags)} -- what this used to delegate to, for both the
+     * surface pass and (MINECRAFT-630 review, Zippy, comment 58465) the underground/overhang pass
+     * -- independently resolves this same chunk itself via its own {@code getChunkAt(pos)} before
+     * ever touching {@code LevelChunk.setBlockState}, confirmed against the exact bytecode. For a
+     * pass where {@link #continueChunk} already resolved this exact chunk once for the whole call,
+     * every one of THOSE later per-column writes re-resolving it AGAIN is a separate opportunity
+     * for whatever Sable's accelerator wraps around that resolution to run again. This writes
+     * directly against the already-resolved {@code chunk} instead -- {@code
      * LevelChunk.setBlockState} itself, then {@code Level.markAndNotifyBlock} (public, the exact
      * same call {@code Level.setBlock} makes right after its own chunk lookup) for client sync and
      * lighting, replicating {@code Level.setBlock}'s own behaviour exactly MINUS that one
-     * redundant lookup. {@code isMoving=false} matches this call's flags, which (like {@link
-     * #set}) never include {@code UPDATE_MOVE_BY_PISTON}.
+     * redundant lookup. {@code isMoving=false} matches this call's flags, which never include
+     * {@code UPDATE_MOVE_BY_PISTON}.
      *
      * <p>This is a genuine, measurable reduction in how many times the surface pass re-resolves
      * its own chunk per write (from this call's own lookup plus whatever {@code markAndNotifyBlock}
