@@ -237,4 +237,43 @@ class ColumnSweepTest {
         assertTrue(secondStep);
         assertEquals("snow", written[0], "must apply step 0's own remembered decision, not whatever the external state reads at resume time");
     }
+
+    /**
+     * MINECRAFT-630 review (comment 58503/58504): remembering WHICH decision to apply (the test
+     * above) is not enough on its own -- a deferred step must also revalidate that the thing it is
+     * about to act on is STILL in the state an earlier step actually observed, and CANCEL (write
+     * nothing, still complete) rather than blindly overwrite it if something else changed it in
+     * the meantime (a player or another mod replacing the real block {@code
+     * ChunkSmoothing.stepSurfaceColumn}'s own deferred second write would otherwise convert).
+     */
+    @Test
+    void aDeferredStepCancelsRatherThanOverwritesWhenTheExpectedSourceStateHasChanged() {
+        String[] expectedSourceState = { null };
+        String[] currentSourceState = { "grass" }; // what step 0 actually saw
+        int[] writes = { 0 };
+        int[] cancellations = { 0 };
+        ColumnSweep sweep = new ColumnSweep(1, lane -> 2);
+
+        sweep.tryStep((lane, step) -> {
+            expectedSourceState[0] = currentSourceState[0]; // step 0 records exactly what it saw
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+
+        // Something else (a player, another mod) replaces the source before the deferred write runs.
+        currentSourceState[0] = "stone";
+
+        boolean secondStep = sweep.tryStep((lane, step) -> {
+            if (!currentSourceState[0].equals(expectedSourceState[0])) {
+                cancellations[0]++;
+                return ColumnSweep.StepOutcome.ADVANCE; // cancelled: complete, but nothing written
+            }
+            writes[0]++;
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+
+        assertTrue(secondStep);
+        assertEquals(1, cancellations[0], "the mismatch must be detected and cancelled exactly once");
+        assertEquals(0, writes[0], "the stale conversion must never be written once the source state no longer matches");
+        assertTrue(sweep.allDone(), "a cancelled step still completes the lane -- it is not retried");
+    }
 }

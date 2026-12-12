@@ -146,3 +146,9 @@ bump: minor
   visited -- a deferral spanning ticks could silently reinterpret a still-pending snow conversion
   as a grass one. The original decision is now captured once and reapplied unchanged whenever the
   second write actually runs, however much later that is.
+- Fixed: that deferred second write still applied its remembered conversion unconditionally,
+  without confirming the block it is about to convert is still what it was when that decision was
+  made -- a deferral spanning ticks leaves a real window for a player or another mod to replace it
+  with something else, which would otherwise be silently overwritten. The second write now
+  cancels (writes nothing, completes the column) instead of converting whenever the source block
+  no longer matches what was originally observed.

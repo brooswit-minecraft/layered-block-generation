@@ -232,9 +232,18 @@ public final class ChunkSmoothing {
         // conversion as a grass one the moment anything (even this same pass, mid-resume) makes it
         // momentarily read as not-snow. surfaceSecondWriteIsSnow remembers step 0's own real
         // decision; step 1 reads it back rather than re-deciding.
+        //
+        // MINECRAFT-630 review (comment 58503/58504): remembering WHICH conversion isn't enough on
+        // its own -- step 1 must also confirm top's own source state is STILL what step 0 actually
+        // observed before applying that conversion to it. A deferral spanning ticks leaves a real
+        // window for a player or another mod to replace top with something else entirely; blindly
+        // applying the remembered conversion anyway would silently overwrite that replacement.
+        // surfaceExpectedTopState remembers the exact state step 0 saw; step 1 cancels (writes
+        // nothing, advances as done) instead of converting if it no longer matches.
         final ColumnSweep surfaceWork = new ColumnSweep(CHUNK_COLUMNS, this::surfaceStepCount);
         final boolean[] surfaceNeedsSecondWrite = new boolean[CHUNK_COLUMNS];
         final boolean[] surfaceSecondWriteIsSnow = new boolean[CHUNK_COLUMNS];
+        final BlockState[] surfaceExpectedTopState = new BlockState[CHUNK_COLUMNS];
 
         private int surfaceStepCount(int col) {
             return surfaceNeedsSecondWrite[col] ? 2 : 1;
@@ -531,6 +540,17 @@ public final class ChunkSmoothing {
                 int surface = progress.natural[dx + 1][dz + 1];
                 BlockPos top = new BlockPos(x, surface - 1, z);
 
+                // MINECRAFT-630 review (comment 58503/58504): revalidate top's own source state
+                // against exactly what step 0 observed before ever converting it -- a deferral
+                // spanning ticks leaves a real window for a player or another mod to replace top
+                // with something else entirely, and applying the remembered conversion regardless
+                // would silently overwrite that replacement. A mismatch cancels the conversion
+                // (nothing written) rather than overwriting or deferring again -- the plan step 0
+                // made for THIS state no longer applies to whatever is there now.
+                if (!chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col])) {
+                    return ColumnSweep.StepOutcome.ADVANCE;
+                }
+
                 if (!tickBudget.canAfford(1) || !tickBudget.timeRemains(System.nanoTime())) {
                     return ColumnSweep.StepOutcome.ABORT;
                 }
@@ -587,8 +607,12 @@ public final class ChunkSmoothing {
             }
             if (plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_GRASS_CONVERSION
                     || plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION) {
-                // Remembered exactly, not re-derived later -- see comment 58497/58498 on step index 1 above.
+                // Remembered exactly, not re-derived later -- see comment 58497/58498 and 58503/58504
+                // on step index 1 above. surfaceExpectedTopState is what step 1 revalidates against
+                // before ever converting top, so a changed-in-the-meantime replacement is cancelled
+                // rather than overwritten.
                 progress.surfaceSecondWriteIsSnow[col] = plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION;
+                progress.surfaceExpectedTopState[col] = topState;
                 progress.surfaceNeedsSecondWrite[col] = true; // ColumnSweep reads this right after this lambda returns, growing this lane from 1 to 2 steps
             }
             return ColumnSweep.StepOutcome.ADVANCE;
