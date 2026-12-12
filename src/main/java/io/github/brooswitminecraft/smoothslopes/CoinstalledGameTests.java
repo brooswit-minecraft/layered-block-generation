@@ -1,5 +1,8 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.Arrays;
+import java.util.List;
+
 import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
 import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
 
@@ -9,8 +12,11 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -108,6 +114,92 @@ public final class CoinstalledGameTests {
         helper.assertTrue(result != null, "loadedChunkOrNull must resolve an already-loaded chunk, not return null");
         helper.assertTrue(result.getBlockState(origin).equals(level.getBlockState(origin)),
                 "the resolved chunk must read the same real block state the level itself reports");
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-630 review (comment 58503/58504/58510): the string-only {@code ColumnSweepTest}
+     * pins the general "revalidate before converting" pattern, but never executes the real
+     * production decision in {@link ChunkSmoothing#stepSurfaceColumn} against real {@link
+     * BlockState}s. This drives that exact method directly for a RISE_WITH_GRASS_CONVERSION
+     * column: step 0 discovers the conversion and writes the rise layer; a REAL block then
+     * replaces the real grass top before the deferred second write ever runs; the resumed step
+     * must cancel the conversion -- preserving the replacement, not overwriting it -- while the
+     * column still completes.
+     */
+    @GameTest(template = "flat_platform")
+    public static void deferredGrassConversionPreservesARealReplacementInstead(GameTestHelper helper) {
+        deferredConversionPreservesARealReplacement(helper, Blocks.GRASS_BLOCK.defaultBlockState());
+    }
+
+    /** The snow-conversion companion case for {@link #deferredGrassConversionPreservesARealReplacementInstead}. */
+    @GameTest(template = "flat_platform")
+    public static void deferredSnowConversionPreservesARealReplacementInstead(GameTestHelper helper) {
+        deferredConversionPreservesARealReplacement(helper, Blocks.SNOW.defaultBlockState());
+    }
+
+    private static void deferredConversionPreservesARealReplacement(GameTestHelper helper, BlockState coveredTop) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos pos = new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4);
+        // An interior column (never 0 or 15), so Sable's own border-readiness guard never enters
+        // into this test at all -- this is testing the SOURCE-STATE revalidation specifically.
+        int dx = 8;
+        int dz = 8;
+        int x = pos.getMinBlockX() + dx;
+        int z = pos.getMinBlockZ() + dz;
+        int surfaceY = origin.getY() + 2;
+        BlockPos top = new BlockPos(x, surfaceY - 1, z);
+
+        // A real, hand-placed column: solid below, the covered top, open above -- regardless of
+        // whatever this template's own terrain happens to be at this position.
+        level.setBlock(top.below(), Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(top, coveredTop, 2);
+        level.setBlock(top.above(), Blocks.AIR.defaultBlockState(), 2);
+
+        // A uniform natural-height window except this one column, 1 block lower than its
+        // neighbours -- per SurfaceSmoother's own math this yields a RISE outcome with a partial
+        // fill, which combined with the grass/snow top above gives exactly a *_CONVERSION outcome.
+        int[][] natural = new int[18][18];
+        for (int[] row : natural) {
+            Arrays.fill(row, surfaceY + 1);
+        }
+        natural[dx + 1][dz + 1] = surfaceY;
+
+        // Every other column in this chunk is structure-protected (free, no-op) so the very next
+        // real work ChunkSmoothing.stepSurfaceColumn does is this one column, deterministically.
+        int x0 = pos.getMinBlockX();
+        int z0 = pos.getMinBlockZ();
+        List<StructureBounds> structures = List.of(
+                new StructureBounds(x0, z0, x - 1, z0 + 15),
+                new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
+                new StructureBounds(x, z0, x, z - 1),
+                new StructureBounds(x, z + 1, x, z0 + 15));
+
+        ChunkSmoothing.ChunkProgress progress = new ChunkSmoothing.ChunkProgress(natural, structures);
+        TickWriteBudget budget = new TickWriteBudget(10);
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        helper.assertTrue(chunk != null, "sanity: this test's own structure chunk must already be loaded");
+
+        int col = dx * 16 + dz;
+        for (int i = 0; i <= col; i++) {
+            ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
+        }
+
+        helper.assertTrue(level.getBlockState(top.above()).getBlock() instanceof LayeredBlock,
+                "step 0 must have written the real rise layer above the real top block");
+        helper.assertTrue(level.getBlockState(top).equals(coveredTop),
+                "sanity: step 0 must not have touched top itself yet -- only top.above()");
+
+        // A player or another mod replaces the real top block before the deferred second write runs.
+        BlockState replacement = Blocks.OBSIDIAN.defaultBlockState();
+        level.setBlock(top, replacement, 2);
+
+        boolean secondStepProcessed = ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
+
+        helper.assertTrue(secondStepProcessed, "the lane's own second step must still complete (cancelled, not re-deferred)");
+        helper.assertTrue(level.getBlockState(top).equals(replacement),
+                "the real replacement must be preserved -- the stale conversion must never overwrite it");
         helper.succeed();
     }
 }

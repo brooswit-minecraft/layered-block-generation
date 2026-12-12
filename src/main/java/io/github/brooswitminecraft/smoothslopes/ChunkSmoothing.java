@@ -206,8 +206,12 @@ public final class ChunkSmoothing {
      * resumable surface-column cursor (phase 0), the 18x18 halo's cave-transition lists (filled in
      * as each halo column's own scan finishes, phase A) with its own resumable cursor, and the
      * interior-smoothing cursor (phase B, which only advances once phase A is fully done).
+     *
+     * <p>Package-private (not {@code private}), same reason as {@link #stepSurfaceColumn} below:
+     * {@link CoinstalledGameTests} constructs one directly to drive a real deferred-conversion
+     * scenario against real {@link BlockState}s, as a production-path regression.
      */
-    private static final class ChunkProgress {
+    static final class ChunkProgress {
         final int[][] natural;
         final List<StructureBounds> structures;
         @SuppressWarnings("unchecked")
@@ -521,8 +525,14 @@ public final class ChunkSmoothing {
      * write too (step index 1, below), deferring JUST that write -- never replaying the first
      * (already applied and never revisited) and never dropping the second (left pending, retried,
      * in order, on a later sweep, same discipline as every other deferred write in this file).
+     *
+     * <p>Package-private (not {@code private}) specifically so {@link CoinstalledGameTests} can
+     * call this exact method directly, against a real {@link ChunkProgress} and real {@link
+     * BlockState}s, as a production-path regression for the deferred-conversion revalidation
+     * (comment 58503/58504/58510) -- the generic string-based {@link ColumnSweepTest} pins the
+     * general pattern, but does not itself execute this method.
      */
-    private static boolean stepSurfaceColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
+    static boolean stepSurfaceColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
         return progress.surfaceWork.tryStep((col, stepIndex) -> {
             int dx = col / 16;
             int dz = col % 16;

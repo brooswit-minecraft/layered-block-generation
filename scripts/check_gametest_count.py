@@ -25,7 +25,7 @@ class RuntimeEvidenceError(ValueError):
     """The GameTest log cannot prove a complete, non-trivial run."""
 
 
-EXPECTED_REQUIRED_TEST_COUNT = 4  # smoothMaterialsResolves.../structureAdjustBoundingBoxVanillaBehaviorStaysAsExpected
+EXPECTED_REQUIRED_TEST_COUNT = 6  # smoothMaterialsResolves.../structureAdjustBoundingBoxVanillaBehaviorStaysAsExpected
 # MINECRAFT-619 dropped a third test, smoothSurfaceFeatureIsRegistered: this mod no longer
 # registers a worldgen Feature at all (worldgen smoothing now runs from a runtime chunk-load
 # hook instead, so it reaches untagged custom/private-dimension biomes too), so there is nothing
@@ -34,8 +34,13 @@ EXPECTED_REQUIRED_TEST_COUNT = 4  # smoothMaterialsResolves.../structureAdjustBo
 # loadedChunkOrNullNeverForcesAChunkToLoad and loadedChunkOrNullResolvesAnAlreadyLoadedChunkToTheRealOne,
 # the production-path regression for the no-load-path chunk-read fix.
 # MINECRAFT-630 review (comment 58419): the generation-FULL-vs-ticket-FULL gap's own regression
-# (NonBlockingRead.isReadyNonBlocking) deliberately stayed a FAST test, not a sixth GameTest here --
-# this count intentionally stays at 4, the existing boot gate, per that review's own instruction.
+# (NonBlockingRead.isReadyNonBlocking) deliberately stayed a FAST test, not a GameTest -- the count
+# stayed at 4 through that round, per that review's own instruction.
+# MINECRAFT-630 review (comment 58503/58504/58510) added two more, still in this same suite:
+# deferredGrassConversionPreservesARealReplacementInstead and
+# deferredSnowConversionPreservesARealReplacementInstead, the explicitly requested production-path
+# regression (real BlockStates, real ChunkSmoothing.stepSurfaceColumn) for the deferred-conversion
+# source-state revalidation fix -- the generic string-based ColumnSweepTest alone wasn't enough.
 
 
 def verify_runtime_log(log_text):
