@@ -17,6 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * review: a pending deep floor/ceiling write defers (no write, no advance), other lanes still
  * make safe progress while it is pending, and once its own dependency becomes ready it resumes
  * and completes exactly once.
+ *
+ * <p>MINECRAFT-630 review (comment 58484): also the surface pass's own RISE_WITH_GRASS_CONVERSION/
+ * RISE_WITH_SNOW_CONVERSION two-write column -- see {@link
+ * #aTwoWriteColumnDefersJustItsSecondWriteWhenReadinessIsLostAndNeverReplaysTheFirst}.
  */
 class ColumnSweepTest {
 
@@ -136,5 +140,65 @@ class ColumnSweepTest {
         assertFalse(processed);
         assertEquals(1, attemptsSeen[0], "ABORT must stop immediately, never trying a different lane in the same call");
         assertFalse(sweep.allDone());
+    }
+
+    /**
+     * MINECRAFT-630 review (comment 58484): the explicitly required production-path regression for
+     * the surface pass's own RISE_WITH_GRASS_CONVERSION/RISE_WITH_SNOW_CONVERSION two-write column
+     * -- {@code ChunkSmoothing.stepSurfaceColumn} grows a lane from 1 step to 2
+     * ({@code surfaceNeedsSecondWrite}, read lazily by {@code stepCount} right after step 0
+     * returns) the same way this test does, so this drives the real growth mechanism. Answers the
+     * review's exact question: if readiness is lost after the first write, the second write defers
+     * (no write, no advance) rather than happening unconditionally, and resumes -- writing exactly
+     * once, never replaying the first -- once readiness returns.
+     */
+    @Test
+    void aTwoWriteColumnDefersJustItsSecondWriteWhenReadinessIsLostAndNeverReplaysTheFirst() {
+        boolean[] needsSecondWrite = { false };
+        boolean[] secondWriteReady = { true };
+        int[] firstWrites = { 0 };
+        int[] secondWrites = { 0 };
+        ColumnSweep sweep = new ColumnSweep(1, lane -> needsSecondWrite[0] ? 2 : 1);
+
+        // Step 0: the rise write always happens; this column turns out to need a second write too,
+        // exactly like discovering RISE_WITH_GRASS_CONVERSION only after reading the real plan.
+        boolean firstStep = sweep.tryStep((lane, step) -> {
+            assertEquals(0, step);
+            firstWrites[0]++;
+            needsSecondWrite[0] = true; // read by stepCount right after this returns, growing this lane to 2
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+        assertTrue(firstStep);
+        assertFalse(sweep.allDone(), "the second write is still pending");
+
+        // Readiness is lost before the second write can happen.
+        secondWriteReady[0] = false;
+        boolean deferredStep = sweep.tryStep((lane, step) -> {
+            assertEquals(1, step, "must resume at step 1, never replaying step 0's already-applied write");
+            if (!secondWriteReady[0]) {
+                return ColumnSweep.StepOutcome.DEFER;
+            }
+            secondWrites[0]++;
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+        assertFalse(deferredStep, "the second write must defer, not happen, while readiness is lost");
+        assertEquals(1, firstWrites[0], "the first write must never be replayed");
+        assertEquals(0, secondWrites[0], "the second write must not happen while deferred");
+        assertFalse(sweep.allDone());
+
+        // Readiness returns on a later tick/call.
+        secondWriteReady[0] = true;
+        boolean resumedStep = sweep.tryStep((lane, step) -> {
+            assertEquals(1, step);
+            if (!secondWriteReady[0]) {
+                return ColumnSweep.StepOutcome.DEFER;
+            }
+            secondWrites[0]++;
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+        assertTrue(resumedStep, "the second write must resume once ready");
+        assertEquals(1, firstWrites[0], "still exactly once -- the resumed call never replays the first write");
+        assertEquals(1, secondWrites[0], "the second write must happen exactly once");
+        assertTrue(sweep.allDone());
     }
 }

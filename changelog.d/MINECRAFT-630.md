@@ -135,3 +135,9 @@ bump: minor
   work -- the exact per-access re-resolution shape already fixed for the surface pass, just never
   carried over to this one. Every read and write in this pass now goes through that same
   already-resolved chunk.
+- Fixed: a rising grass/snow column's second write (the dirt/snow conversion underneath the new
+  layered cell) used to happen unconditionally, right after the first, with no border-readiness
+  re-check of its own -- the two writes always happened together or not at all. The second write
+  now re-checks readiness fresh, immediately before it: if it has been lost since the first write
+  happened, only the second write defers (never replayed, never dropped) and resumes, exactly once,
+  on a later sweep -- the first write is never redone.
