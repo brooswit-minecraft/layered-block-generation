@@ -141,3 +141,8 @@ bump: minor
   now re-checks readiness fresh, immediately before it: if it has been lost since the first write
   happened, only the second write defers (never replayed, never dropped) and resumes, exactly once,
   on a later sweep -- the first write is never redone.
+- Fixed: that deferred second write re-derived which conversion (dirt or snow) to apply from the
+  block state AT RESUME time instead of the decision actually made when the column was first
+  visited -- a deferral spanning ticks could silently reinterpret a still-pending snow conversion
+  as a grass one. The original decision is now captured once and reapplied unchanged whenever the
+  second write actually runs, however much later that is.

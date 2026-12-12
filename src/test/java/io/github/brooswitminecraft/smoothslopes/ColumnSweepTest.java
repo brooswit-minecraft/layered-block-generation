@@ -201,4 +201,40 @@ class ColumnSweepTest {
         assertEquals(1, secondWrites[0], "the second write must happen exactly once");
         assertTrue(sweep.allDone());
     }
+
+    /**
+     * MINECRAFT-630 review (comment 58497/58498): a deferred step's own decision must come from
+     * what step 0 actually decided, captured then, NOT be re-derived from some externally-mutable
+     * state at resume time -- {@code ChunkSmoothing.stepSurfaceColumn}'s own bug was re-deriving
+     * "is this a snow or grass conversion" from the CURRENT block state when the deferred second
+     * write finally ran, silently reinterpreting a still-pending snow conversion as a grass one
+     * the moment that external state read as anything other than snow. This pins the correct
+     * pattern generically: step 0 records its decision into memory the Step closure owns; step 1
+     * reads that memory back, never the mutable external signal, even though the external signal
+     * changed in between.
+     */
+    @Test
+    void aDeferredStepUsesTheDecisionRecordedAtStepZeroNotWhateverExternalStateReadsAtResumeTime() {
+        boolean[] externalStateIsSnowRightNow = { true }; // what a naive re-derivation would (wrongly) consult
+        boolean[] rememberedIsSnow = { false }; // what step 0 actually decided, captured once
+        String[] written = { null };
+        ColumnSweep sweep = new ColumnSweep(1, lane -> 2);
+
+        sweep.tryStep((lane, step) -> {
+            rememberedIsSnow[0] = externalStateIsSnowRightNow[0]; // step 0's own real decision, recorded
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+
+        // The external state changes before the deferred second write ever runs -- a naive
+        // re-derivation at step 1 would now (wrongly) see "not snow" and write dirt instead.
+        externalStateIsSnowRightNow[0] = false;
+
+        boolean secondStep = sweep.tryStep((lane, step) -> {
+            written[0] = rememberedIsSnow[0] ? "snow" : "dirt"; // reads the REMEMBERED decision, not the external signal
+            return ColumnSweep.StepOutcome.ADVANCE;
+        });
+
+        assertTrue(secondStep);
+        assertEquals("snow", written[0], "must apply step 0's own remembered decision, not whatever the external state reads at resume time");
+    }
 }

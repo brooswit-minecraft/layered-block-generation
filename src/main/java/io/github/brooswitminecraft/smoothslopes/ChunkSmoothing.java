@@ -223,8 +223,18 @@ public final class ChunkSmoothing {
         // column needs TWO writes, and the second one can be a border write too -- most columns are
         // one step, but one of these becomes two the moment stepSurfaceColumn discovers it (see
         // surfaceStepCount, read lazily AFTER each step so this can grow from 1 to 2 mid-column).
+        //
+        // MINECRAFT-630 review (comment 58497/58498): the deferred second write must apply the
+        // SAME conversion step 0 actually decided on, not whatever step 1 re-derives from the
+        // block state AT RESUME TIME -- a deferral can span ticks, and this chunk's own top block
+        // is not touched again by anything else in the meantime, but re-deriving "is it snow right
+        // now" and defaulting to dirt otherwise silently reinterprets a still-pending SNOW
+        // conversion as a grass one the moment anything (even this same pass, mid-resume) makes it
+        // momentarily read as not-snow. surfaceSecondWriteIsSnow remembers step 0's own real
+        // decision; step 1 reads it back rather than re-deciding.
         final ColumnSweep surfaceWork = new ColumnSweep(CHUNK_COLUMNS, this::surfaceStepCount);
         final boolean[] surfaceNeedsSecondWrite = new boolean[CHUNK_COLUMNS];
+        final boolean[] surfaceSecondWriteIsSnow = new boolean[CHUNK_COLUMNS];
 
         private int surfaceStepCount(int col) {
             return surfaceNeedsSecondWrite[col] ? 2 : 1;
@@ -513,11 +523,13 @@ public final class ChunkSmoothing {
             if (stepIndex == 1) {
                 // The second, previously-deferred write of a RISE_WITH_*_CONVERSION column started
                 // below. top is fully determined by col/progress.natural (immutable once startChunk
-                // ran), and re-reading chunk.getBlockState(top) is safe -- the first write only ever
-                // touched top.above(), never top itself.
+                // ran) -- no block read needed to find IT. Which conversion to apply, though, is
+                // NOT re-derived from the current block state (see comment 58497/58498): step 0's
+                // own real decision is remembered in surfaceSecondWriteIsSnow and read back here
+                // unchanged, so a deferral spanning ticks can never silently reinterpret a pending
+                // snow conversion as a grass one (or vice versa).
                 int surface = progress.natural[dx + 1][dz + 1];
                 BlockPos top = new BlockPos(x, surface - 1, z);
-                boolean isSnow = chunk.getBlockState(top).is(Blocks.SNOW);
 
                 if (!tickBudget.canAfford(1) || !tickBudget.timeRemains(System.nanoTime())) {
                     return ColumnSweep.StepOutcome.ABORT;
@@ -525,7 +537,7 @@ public final class ChunkSmoothing {
                 if (!borderNeighboursReady(level, pos, dx, dz)) {
                     return ColumnSweep.StepOutcome.DEFER; // re-checked fresh for THIS write -- the already-applied first write is never replayed
                 }
-                if (isSnow) {
+                if (progress.surfaceSecondWriteIsSnow[col]) {
                     setViaChunk(level, chunk, top, partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR));
                 } else {
                     setViaChunk(level, chunk, top, Blocks.DIRT.defaultBlockState());
@@ -575,6 +587,8 @@ public final class ChunkSmoothing {
             }
             if (plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_GRASS_CONVERSION
                     || plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION) {
+                // Remembered exactly, not re-derived later -- see comment 58497/58498 on step index 1 above.
+                progress.surfaceSecondWriteIsSnow[col] = plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION;
                 progress.surfaceNeedsSecondWrite[col] = true; // ColumnSweep reads this right after this lambda returns, growing this lane from 1 to 2 steps
             }
             return ColumnSweep.StepOutcome.ADVANCE;
