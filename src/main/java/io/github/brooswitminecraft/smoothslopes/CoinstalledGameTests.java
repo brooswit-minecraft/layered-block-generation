@@ -195,9 +195,14 @@ public final class CoinstalledGameTests {
         BlockState replacement = Blocks.OBSIDIAN.defaultBlockState();
         level.setBlock(top, replacement, 2);
 
-        boolean secondStepProcessed = ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
-
-        helper.assertTrue(secondStepProcessed, "the lane's own second step must still complete (cancelled, not re-deferred)");
+        helper.assertTrue(progress.surfaceNeedsSecondWrite[col], "the rise must queue a conversion");
+        int remaining = budget.remaining();
+        // Protected columns still take turns. Drain them before asserting on the resumed lane.
+        for (int i = 0; i < 256 && !progress.surfaceDone(); i++) {
+            ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
+        }
+        helper.assertTrue(progress.surfaceDone(), "the pending conversion must finish, not defer");
+        helper.assertTrue(budget.remaining() == remaining, "cancelling must not spend a write");
         helper.assertTrue(level.getBlockState(top).equals(replacement),
                 "the real replacement must be preserved -- the stale conversion must never overwrite it");
         helper.succeed();

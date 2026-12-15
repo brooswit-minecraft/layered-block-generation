@@ -1,6 +1,10 @@
 package io.github.brooswitminecraft.smoothslopes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -17,6 +21,28 @@ import io.github.brooswitminecraft.smoothslopes.SurfaceSmoother.Cell;
  */
 class SmoothColumnRulesTest {
     private static final int SURFACE = 70;
+
+    @Test
+    void risesCheckAboveTheNewLayerEvenWhenItsCellIsAir() {
+        int top = SURFACE - 1;
+        var water = Map.of(SURFACE + 1, "water");
+        var lava = Map.of(top, "lava");
+        for (Outcome rise : new Outcome[] {Outcome.RISE, Outcome.RISE_WITH_GRASS_CONVERSION,
+                Outcome.RISE_WITH_SNOW_CONVERSION}) {
+            assertTrue(SmoothColumnRules.fluidAboveLayer(rise, top, SURFACE, water::containsKey));
+            assertFalse(SmoothColumnRules.fluidAboveLayer(rise, top, SURFACE, y -> false));
+        }
+        assertTrue(SmoothColumnRules.fluidAboveLayer(Outcome.RISE, top, top - 1, lava::containsKey));
+        assertFalse(SmoothColumnRules.fluidAboveLayer(Outcome.RISE, top, top - 1, y -> y == top - 2));
+    }
+
+    @Test
+    void partialDropsCheckAboveTheOriginalTopEvenOnCeilings() {
+        int top = SURFACE - 1;
+        assertTrue(SmoothColumnRules.fluidAboveLayer(Outcome.DROP_TO_PARTIAL, top, top - 1, y -> y == SURFACE));
+        assertFalse(SmoothColumnRules.fluidAboveLayer(Outcome.DROP_TO_PARTIAL, top, SURFACE, y -> false));
+        assertFalse(SmoothColumnRules.fluidAboveLayer(Outcome.DROP_TO_EMPTY, top, SURFACE, y -> true));
+    }
 
     @Test
     void snowCoveredColumnRisingConvertsTheSnowToAFullBlockFirst() {

@@ -557,23 +557,14 @@ public final class ChunkSmoothing {
                 // would silently overwrite that replacement. A mismatch cancels the conversion
                 // (nothing written) rather than overwriting or deferring again -- the plan step 0
                 // made for THIS state no longer applies to whatever is there now.
-                if (!chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col])) {
-                    return ColumnSweep.StepOutcome.ADVANCE;
-                }
-
-                if (!tickBudget.canAfford(1) || !tickBudget.timeRemains(System.nanoTime())) {
-                    return ColumnSweep.StepOutcome.ABORT;
-                }
-                if (!borderNeighboursReady(level, pos, dx, dz)) {
-                    return ColumnSweep.StepOutcome.DEFER; // re-checked fresh for THIS write -- the already-applied first write is never replayed
-                }
-                if (progress.surfaceSecondWriteIsSnow[col]) {
-                    setViaChunk(level, chunk, top, partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR));
-                } else {
-                    setViaChunk(level, chunk, top, Blocks.DIRT.defaultBlockState());
-                }
-                tickBudget.consume(1);
-                return ColumnSweep.StepOutcome.ADVANCE;
+                boolean snow = progress.surfaceSecondWriteIsSnow[col];
+                return SmoothColumnRules.resumeConversion(
+                        chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col]), snow,
+                        () -> !chunk.getFluidState(top.above()).isEmpty(), tickBudget,
+                        () -> borderNeighboursReady(level, pos, dx, dz),
+                        () -> setViaChunk(level, chunk, top, snow
+                                ? partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR)
+                                : Blocks.DIRT.defaultBlockState()));
             }
 
             if (StructureBounds.containsAny(progress.structures, x, z)) {
@@ -603,6 +594,10 @@ public final class ChunkSmoothing {
             SurfaceSmoother.Cell cell = SurfaceSmoother.cellOf(SurfaceSmoother.target(around));
             SmoothColumnRules.Plan plan = SmoothColumnRules.plan(kind, coverIsAir, belowOccludes, surface, cell);
 
+            if (SmoothColumnRules.fluidAboveLayer(plan.outcome(), top.getY(), surface,
+                    y -> !chunk.getFluidState(x, y, z).isEmpty())) {
+                return ColumnSweep.StepOutcome.ADVANCE;
+            }
             int cost = surfaceWriteCost(plan.outcome());
             if (!tickBudget.canAfford(cost) || !tickBudget.timeRemains(System.nanoTime())) {
                 return ColumnSweep.StepOutcome.ABORT; // this column's WHOLE operation (including a two-write rise+conversion) must wait, never half-applied -- and so must every other cost->0 column this tick
@@ -1142,6 +1137,10 @@ public final class ChunkSmoothing {
 
         if (plan.outcome() == SmoothColumnRules.Outcome.BLOCKED || plan.outcome() == SmoothColumnRules.Outcome.UNCHANGED) {
             return true; // nothing to write -- always safe to advance, no neighbour dependency involved
+        }
+        if (SmoothColumnRules.fluidAboveLayer(plan.outcome(), top.getY(), openSide.getY(),
+                y -> !chunk.getFluidState(x, y, z).isEmpty())) {
+            return true;
         }
         if ((dx == 0 || dx == 15 || dz == 0 || dz == 15) && !borderNeighboursReady(level, pos, dx, dz)) {
             return false; // a real underground/overhang write here would risk Sable's own forcing fallback -- defer, don't force it ourselves

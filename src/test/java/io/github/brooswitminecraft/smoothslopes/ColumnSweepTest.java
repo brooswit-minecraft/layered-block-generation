@@ -25,6 +25,58 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ColumnSweepTest {
 
     @Test
+    void waterCancelsDeferredSnow() {
+        checkSnowResume("water", 0);
+    }
+
+    @Test
+    void lavaCancelsDeferredSnow() {
+        checkSnowResume("lava", 0);
+    }
+
+    @Test
+    void dryDeferredSnowWritesOnce() {
+        checkSnowResume("", 1);
+    }
+
+    private static void checkSnowResume(String arrivingFluid, int expectedConversions) {
+        int target = 8 * 16 + 8;
+        boolean[] pending = new boolean[256];
+        ColumnSweep sweep = new ColumnSweep(256, lane -> pending[lane] ? 2 : 1);
+        TickWriteBudget budget = new TickWriteBudget(2);
+        String[] cover = { "" };
+        int[] conversions = { 0 };
+        ColumnSweep.Step step = (lane, index) -> {
+            if (lane != target) {
+                return ColumnSweep.StepOutcome.ADVANCE;
+            }
+            if (index == 0) {
+                assertFalse(pending[lane], "rise replayed");
+                pending[lane] = true;
+                budget.consume(1);
+                return ColumnSweep.StepOutcome.ADVANCE;
+            }
+            assertEquals(1, index);
+            return SmoothColumnRules.resumeConversion(true, true, () -> !cover[0].isEmpty(),
+                    budget, () -> true, () -> conversions[0]++);
+        };
+
+        for (int i = 0; i <= target; i++) {
+            assertTrue(sweep.tryStep(step));
+        }
+        assertTrue(pending[target]);
+        cover[0] = arrivingFluid;
+        for (int i = target + 1; i < 256; i++) {
+            assertTrue(sweep.tryStep(step));
+        }
+        assertFalse(sweep.allDone(), "conversion must still be pending");
+        assertTrue(sweep.tryStep(step), arrivingFluid);
+        assertTrue(sweep.allDone(), arrivingFluid);
+        assertEquals(expectedConversions, conversions[0], arrivingFluid);
+        assertEquals(1 - expectedConversions, budget.remaining(), arrivingFluid);
+    }
+
+    @Test
     void aDeferredLaneIsNotAdvancedAndNotMarkedDone() {
         ColumnSweep sweep = new ColumnSweep(3, lane -> 1);
         boolean processed = sweep.tryStep((lane, step) -> ColumnSweep.StepOutcome.DEFER);

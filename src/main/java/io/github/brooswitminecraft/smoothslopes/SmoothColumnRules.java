@@ -1,5 +1,7 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.function.IntPredicate;
+
 import io.github.brooswitminecraft.layeredslopes.LayerMath;
 
 /**
@@ -32,6 +34,33 @@ public final class SmoothColumnRules {
     public record Plan(Outcome outcome, int layers) {
         private static final Plan BLOCKED = new Plan(Outcome.BLOCKED, 0);
         private static final Plan UNCHANGED = new Plan(Outcome.UNCHANGED, 0);
+    }
+
+    /** Revalidate before charging or retrying a deferred second write. */
+    static ColumnSweep.StepOutcome resumeConversion(boolean sourceMatches, boolean snow,
+            java.util.function.BooleanSupplier wetAbove, TickWriteBudget budget,
+            java.util.function.BooleanSupplier ready, Runnable write) {
+        if (!sourceMatches || (snow && wetAbove.getAsBoolean())) {
+            return ColumnSweep.StepOutcome.ADVANCE;
+        }
+        if (!budget.canAfford(1) || !budget.timeRemains(System.nanoTime())) {
+            return ColumnSweep.StepOutcome.ABORT;
+        }
+        if (!ready.getAsBoolean()) {
+            return ColumnSweep.StepOutcome.DEFER;
+        }
+        write.run();
+        budget.consume(1);
+        return ColumnSweep.StepOutcome.ADVANCE;
+    }
+
+    /** Probe world-up from the actual write destination, even for inverted cave ceilings. */
+    static boolean fluidAboveLayer(Outcome outcome, int topY, int openY, IntPredicate wetAt) {
+        return switch (outcome) {
+            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> wetAt.test(openY + 1);
+            case DROP_TO_PARTIAL -> wetAt.test(topY + 1);
+            case BLOCKED, UNCHANGED, DROP_TO_EMPTY -> false;
+        };
     }
 
     /**
