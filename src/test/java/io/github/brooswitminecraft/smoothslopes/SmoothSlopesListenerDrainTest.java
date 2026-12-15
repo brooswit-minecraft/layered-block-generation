@@ -1,6 +1,7 @@
 package io.github.brooswitminecraft.smoothslopes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
@@ -42,6 +43,78 @@ import org.junit.jupiter.api.Test;
  * readiness predicate and a fake "park it" sink, with no Minecraft types involved at all.
  */
 class SmoothSlopesListenerDrainTest {
+    @Test
+    void sustainedSurfaceWritesCannotStarveAnInteriorTransitionOnLateTicks() {
+        checkCaveTurn(16, 0);
+    }
+
+    @Test
+    void sustainedSurfaceWritesCannotStarveAnInteriorTransitionAtTheCountCap() {
+        checkCaveTurn(1, Long.MAX_VALUE);
+    }
+
+    private static void checkCaveTurn(int writes, long duration) {
+        int cap = SmoothSlopesListener.MAX_CHUNKS_PER_TICK;
+        Deque<Integer> queue = new ArrayDeque<>();
+        for (int i = 0; i < 2 * cap; i++) {
+            queue.add(i);
+        }
+        int cave = queue.size() - 1;
+        ColumnSweep sweep = new ColumnSweep(1, lane -> 1);
+        TickBudgetRegistry<String> registry = new TickBudgetRegistry<>(writes, duration);
+        List<Integer> served = new ArrayList<>();
+        for (int tick = 0; tick <= cave; tick++) {
+            registry.beginTick("level", 0);
+            TickWriteBudget budget = registry.forKey("level");
+            SmoothSlopesListener.drainWithDeferredResume(queue, cap, SmoothSlopesListener.MAX_CHUNKS_INSPECTED_PER_TICK,
+                    budget, () -> 1, item -> true, item -> {
+                        if (item == cave) {
+                            sweep.tryStep((lane, index) -> budget.tryInteriorWrite(1, () -> served.add(item)));
+                            return sweep.allDone();
+                        }
+                        if (budget.canAfford(1) && budget.timeRemains(1)) {
+                            budget.consume(1);
+                            served.add(item);
+                        }
+                        return false; // continuous surface work, never finishes
+                    }, item -> { throw new AssertionError("ready chunk parked"); });
+            assertEquals(tick + 1, served.size(), "exactly one write per tick");
+        }
+        assertTrue(sweep.allDone(), "the cave must write within one queue rotation");
+        assertEquals(cave + 1, new HashSet<>(served).size(), "every chunk wrote exactly once");
+        assertEquals(cave, queue.size());
+        assertFalse(queue.contains(cave));
+    }
+
+    @Test
+    void deadlineCrossedInsideCaveStepKeepsItsTurnWithoutSameTickRetry() {
+        Deque<String> queue = new ArrayDeque<>(List.of("surface", "cave", "other"));
+        TickWriteBudget budget = new TickWriteBudget(16);
+        ColumnSweep cave = new ColumnSweep(1, lane -> 1);
+        List<String> writes = new ArrayList<>();
+        long[] now = { 1 };
+        Function<String, Boolean> step = item -> {
+            if (item.equals("cave")) {
+                now[0] = 10;
+                cave.tryStep((lane, index) -> budget.tryInteriorWrite(now[0], () -> writes.add(item)));
+                return cave.allDone();
+            }
+            writes.add(item);
+            budget.consume(1);
+            return false;
+        };
+        budget.reset(16, 0, 10);
+        assertEquals(2, SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, budget, () -> now[0],
+                item -> true, step, item -> { throw new AssertionError(item); }));
+        assertEquals(List.of("surface"), writes);
+        assertEquals(List.of("cave", "other", "surface"), List.copyOf(queue));
+        budget.reset(16, 0, 10);
+        assertEquals(1, SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, budget, () -> now[0],
+                item -> true, step, item -> { throw new AssertionError(item); }));
+        assertEquals(List.of("surface", "cave"), writes);
+        assertEquals(List.of("other", "surface"), List.copyOf(queue));
+    }
+
     @Test
     void processesAtMostTheProcessingBoundWhenMoreReadyWorkIsQueued() {
         Deque<Integer> queue = new ArrayDeque<>(List.of(1, 2, 3, 4, 5));
@@ -209,7 +282,8 @@ class SmoothSlopesListenerDrainTest {
         // maxProcessed/maxInspected (16/64) are both far larger than the 1 queued item, so if this
         // were a bug like plain drain() with a same-queue re-add, the not-done item would simply be
         // polled again and again until it finished -- all inside this one call.
-        int processed = SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, always -> true, step,
+        int processed = SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64,
+                new TickWriteBudget(16), () -> 0, always -> true, step,
                 item -> { throw new AssertionError("nothing should be deferred here"); });
 
         assertEquals(1, stepCalls.size(), "a not-done item must be stepped at most once per call, never re-polled in the same call");
@@ -230,7 +304,8 @@ class SmoothSlopesListenerDrainTest {
 
         int ticks = 0;
         while (!queue.isEmpty()) {
-            SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, always -> true, step,
+            SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64,
+                    new TickWriteBudget(16), () -> 0, always -> true, step,
                     item -> { throw new AssertionError("nothing should be deferred here"); });
             ticks++;
             if (ticks > 100) {
@@ -257,7 +332,8 @@ class SmoothSlopesListenerDrainTest {
 
         int ticks = 0;
         while (!queue.isEmpty()) {
-            SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, always -> true, step,
+            SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64,
+                    new TickWriteBudget(16), () -> 0, always -> true, step,
                     item -> { throw new AssertionError("nothing should be deferred here"); });
             ticks++;
             if (ticks > 100) {

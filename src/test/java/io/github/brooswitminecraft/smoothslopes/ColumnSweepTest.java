@@ -1,6 +1,8 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -23,6 +25,56 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * #aTwoWriteColumnDefersJustItsSecondWriteWhenReadinessIsLostAndNeverReplaysTheFirst}.
  */
 class ColumnSweepTest {
+
+    @Test
+    void sharedCountStopsInteriorWritesUntilTheNextTick() {
+        checkInteriorResume(2, 109);
+    }
+
+    @Test
+    void sharedDeadlineStopsInteriorWritesEvenWithCountLeft() {
+        checkInteriorResume(3, 110);
+    }
+
+    private static void checkInteriorResume(int limit, long secondAttempt) {
+        TickBudgetRegistry<String> budgets = new TickBudgetRegistry<>(limit, 10);
+        budgets.beginTick("level", 100);
+        budgets.forKey("level").consume(1); // surface write in another chunk
+        ColumnSweep sweep = new ColumnSweep(2, lane -> 2);
+        List<String> writes = new ArrayList<>();
+        long[] now = { 105 };
+        ColumnSweep.Step step = (lane, index) -> {
+            if (lane == 1 && index == 0) {
+                return ColumnSweep.StepOutcome.ADVANCE; // no-op transition
+            }
+            return budgets.forKey("level").tryInteriorWrite(now[0], () -> writes.add(lane + ":" + index));
+        };
+
+        assertTrue(sweep.tryStep(step)); // lane 0, transition 0
+        assertTrue(sweep.tryStep(step)); // lane 1, no-op
+        now[0] = secondAttempt;
+        assertFalse(sweep.tryStep(step), "abort at 0:1, without trying 1:1");
+        assertEquals(List.of("0:0"), writes);
+        assertEquals(limit - 2, budgets.forKey("level").remaining());
+        assertFalse(sweep.allDone());
+
+        // The round-robin cursor rotated, but 0:1 must still be pending behind 1:1.
+        budgets.beginTick("level", 200);
+        now[0] = 211;
+        assertTrue(sweep.tryStep(step), "even an expired tick allows its first write");
+        assertEquals(List.of("0:0", "1:1"), writes);
+        assertFalse(sweep.tryStep(step), "the first-write exception cannot be reused");
+        assertEquals(limit - 1, budgets.forKey("level").remaining());
+        assertFalse(sweep.allDone());
+
+        budgets.beginTick("level", 300);
+        now[0] = 301;
+        assertTrue(sweep.tryStep(step));
+        assertTrue(sweep.allDone());
+        assertFalse(sweep.tryStep(step));
+        assertEquals(List.of("0:0", "1:1", "0:1"), writes);
+        assertEquals(limit - 1, budgets.forKey("level").remaining());
+    }
 
     @Test
     void waterCancelsDeferredSnow() {

@@ -1,7 +1,7 @@
 package io.github.brooswitminecraft.smoothslopes;
 
 /**
- * MINECRAFT-630 review: the mutable, per-level, per-tick remaining surface-write allotment
+ * MINECRAFT-630 review: the mutable, per-level, per-tick remaining surface and interior write allotment
  * {@link ChunkSmoothing} actually shares across every chunk drained in the same tick. Previously a
  * bare {@code int[1]} decremented once per COLUMN; that undercounted a rising grass/snow column,
  * which calls {@code set} twice (the new layered cell, then the dirt/snow conversion underneath)
@@ -83,6 +83,16 @@ final class TickWriteBudget {
     void consume(int cost) {
         remaining -= cost;
         consumedAnyThisTick = true;
+    }
+
+    /** One ready interior transition attempts exactly one write. Abort leaves its sweep index intact. */
+    ColumnSweep.StepOutcome tryInteriorWrite(long nowNanos, Runnable write) {
+        if (!canAfford(1) || !timeRemains(nowNanos)) {
+            return ColumnSweep.StepOutcome.ABORT;
+        }
+        write.run();
+        consume(1);
+        return ColumnSweep.StepOutcome.ADVANCE;
     }
 
     int remaining() {

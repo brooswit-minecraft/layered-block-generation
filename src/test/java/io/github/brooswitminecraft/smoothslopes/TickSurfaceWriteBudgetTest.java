@@ -294,7 +294,8 @@ class TickSurfaceWriteBudgetTest {
         registry.beginTick(level, tickStart); // exactly ChunkSmoothing.beginTick's own one call, once per tick
 
         List<FakeQueuedChunk> deferred = new ArrayList<>();
-        int processed = SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, always -> true,
+        int processed = SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64,
+                registry.forKey(level), () -> alreadyLateNow, always -> true,
                 chunk -> {
                     // exactly continueChunk's own lookup, once per chunk drained this tick
                     TickWriteBudget tickBudget = registry.forKey(level);
@@ -303,11 +304,11 @@ class TickSurfaceWriteBudgetTest {
                 },
                 deferred::add);
 
-        assertEquals(2, processed, "both chunks were drained and attempted this tick (processed counts attempts, not completions)");
+        assertEquals(1, processed, "the drain yields before polling chunk B with an exhausted budget");
         assertEquals(1, chunkA.cursor, "the level's one exemption let chunk A's first column through");
         assertEquals(0, chunkB.cursor,
                 "chunk B must NOT get its own separate exemption -- the level's one was already spent on chunk A this same tick");
-        assertEquals(List.of(chunkA, chunkB), new ArrayList<>(queue), "neither chunk is done yet, so both must resume on a later tick");
+        assertEquals(List.of(chunkB, chunkA), new ArrayList<>(queue), "the unserved chunk must get the next tick's first turn");
         assertEquals(List.of(), deferred, "neither chunk was genuinely unloaded -- both stay on the active queue, never event-parked");
 
         // Keep draining through more persistently-busy ticks (same pathological "always already
@@ -320,7 +321,8 @@ class TickSurfaceWriteBudgetTest {
             tickStart += 50_000_000L;
             registry.beginTick(level, tickStart);
             long thisTickAlreadyLateNow = tickStart + 3_000_000L;
-            SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64, always -> true,
+            SmoothSlopesListener.drainWithDeferredResume(queue, 16, 64,
+                    registry.forKey(level), () -> thisTickAlreadyLateNow, always -> true,
                     chunk -> {
                         TickWriteBudget tickBudget = registry.forKey(level);
                         chunk.cursor = advanceChunkWithTimeCeiling(chunk.cursor, chunk.columnCosts, tickBudget, thisTickAlreadyLateNow);

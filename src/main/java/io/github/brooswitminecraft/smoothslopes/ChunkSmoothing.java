@@ -178,23 +178,24 @@ public final class ChunkSmoothing {
     private static final long TICK_SURFACE_TIME_BUDGET_NANOS = 2_000_000L; // 2ms
 
     /**
-     * This level's remaining surface-write allotment for the CURRENT tick, shared across every
+     * This level's remaining surface and interior write allotment for the CURRENT tick, shared across every
      * chunk's own {@link #continueChunk} call within it; reset by {@link #beginTick}. {@link
      * TickBudgetRegistry} is the actual reset-once-per-key-per-tick/shared-instance-lookup seam
      * both this and {@link #continueChunk} delegate to -- pure and generic specifically so a fast
      * test can drive this EXACT seam (not a reimplementation of it) with a plain stand-in key.
      */
-    private static final TickBudgetRegistry<ServerLevel> SURFACE_WRITE_BUDGET_THIS_TICK =
+    private static final TickBudgetRegistry<ServerLevel> WRITE_BUDGET_THIS_TICK =
             new TickBudgetRegistry<>(TICK_SURFACE_WRITE_BUDGET, TICK_SURFACE_TIME_BUDGET_NANOS);
 
     /**
-     * Resets this level's shared surface-write budget for a new tick. {@link
+     * Resets this level's shared write budget for a new tick. {@link
      * SmoothSlopesListener#onLevelTick} calls this once per level per tick, before draining any
      * chunks -- so every chunk drained in that same tick shares one {@link TickWriteBudget}, never
      * each getting their own independent {@link #TICK_SURFACE_WRITE_BUDGET}.
      */
-    static void beginTick(ServerLevel level) {
-        SURFACE_WRITE_BUDGET_THIS_TICK.beginTick(level, System.nanoTime());
+    static TickWriteBudget beginTick(ServerLevel level) {
+        WRITE_BUDGET_THIS_TICK.beginTick(level, System.nanoTime());
+        return WRITE_BUDGET_THIS_TICK.forKey(level);
     }
 
     /** Per-level, per-chunk smoothing progress, surviving across multiple {@link #smooth} calls. */
@@ -294,7 +295,7 @@ public final class ChunkSmoothing {
     /** Clears a level's in-progress smoothing work, e.g. on level unload. */
     static void forgetLevel(ServerLevel level) {
         CHUNK_PROGRESS.remove(level);
-        SURFACE_WRITE_BUDGET_THIS_TICK.forget(level);
+        WRITE_BUDGET_THIS_TICK.forget(level);
     }
 
     /** @return whether this chunk's smoothing is now fully done; {@code false} means the caller must call back in later. */
@@ -411,12 +412,9 @@ public final class ChunkSmoothing {
      * always finishes completely before the halo scan (phase A) starts, which always finishes
      * completely before the interior pass (phase B) starts -- so every halo entry an interior
      * column's 3x3 window needs is guaranteed already cached, and the surface pass's own target
-     * heights never see a half-smoothed neighbour. The surface phase stops ENTIRELY (breaks out of
-     * this call) the moment a column's own whole write cost doesn't fit this tick's shared,
-     * remaining surface-write allotment ({@link #SURFACE_WRITE_BUDGET_THIS_TICK}) -- not a
-     * per-chunk cap -- so the combined surface-write cost of every chunk drained in the same tick,
-     * not just any one of them alone, stays bounded; see {@link #TICK_SURFACE_WRITE_BUDGET}'s own
-     * doc.
+     * heights never see a half-smoothed neighbour. Surface and interior writes share the same
+     * per-level {@link #WRITE_BUDGET_THIS_TICK}. Exhaustion stops the call without advancing
+     * the pending write. The read-only halo scan still uses just the step budget.
      *
      * <p>MINECRAFT-630 review (task-review-opus, comment 58244): {@link SmoothSlopesListener}'s
      * own queue gate ({@link #mightBeLoaded}) only confirms a holder exists, not that this chunk
@@ -438,7 +436,7 @@ public final class ChunkSmoothing {
         }
         // loadedChunkOrNull already confirmed this is a LevelChunk (never any other ChunkAccess subtype).
         LevelChunk chunk = (LevelChunk) ownChunk;
-        TickWriteBudget tickBudget = SURFACE_WRITE_BUDGET_THIS_TICK.forKey(level);
+        TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
         for (int step = 0; step < CHUNK_STEP_BUDGET && !progress.done(); step++) {
             if (!progress.surfaceDone()) {
                 if (!stepSurfaceColumn(level, chunk, pos, progress, tickBudget)) {
@@ -447,8 +445,8 @@ public final class ChunkSmoothing {
             } else if (!progress.haloDone()) {
                 stepHaloColumn(level, pos, progress);
             } else {
-                if (!stepInteriorColumn(level, chunk, pos, progress)) {
-                    break; // every remaining interior column's own next transition is currently border-blocked; resume later
+                if (!stepInteriorColumn(level, chunk, pos, progress, tickBudget)) {
+                    break; // shared budget exhausted or all remaining transitions border-blocked
                 }
             }
         }
@@ -872,7 +870,7 @@ public final class ChunkSmoothing {
      * step, matching {@link #stepSurfaceColumn}'s own structure-footprint short-circuit).
      *
      * @return whether a column was actually finished or advanced this call; {@code false} means
-     *         every remaining column's own next transition is currently border-blocked (see
+     *         the write budget is exhausted or all remaining transitions are border-blocked (see
      *         {@link #smoothTransition}), and the caller must stop this call's interior phase
      *         entirely rather than mark anything done
      *
@@ -902,7 +900,8 @@ public final class ChunkSmoothing {
      * once for this whole call -- is threaded through here too, so every read AND write in this
      * pass goes through it directly, never back through {@code level}.
      */
-    private static boolean stepInteriorColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress) {
+    private static boolean stepInteriorColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress,
+            TickWriteBudget tickBudget) {
         return progress.interiorWork.tryStep((col, transitionIndex) -> {
             int dx = col / 16;
             int dz = col % 16;
@@ -919,10 +918,8 @@ public final class ChunkSmoothing {
                     around[a][b] = progress.halo[dx + a][dz + b];
                 }
             }
-            boolean advanced = smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex, own.get(transitionIndex));
-            // This column's own next transition would trigger Sable's own forcing fallback -- leave it
-            // pending, try a different column instead.
-            return advanced ? ColumnSweep.StepOutcome.ADVANCE : ColumnSweep.StepOutcome.DEFER;
+            return smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex,
+                    own.get(transitionIndex), tickBudget);
         });
     }
 
@@ -1084,10 +1081,8 @@ public final class ChunkSmoothing {
      * {@code transitionsAround[a][b]} is column {@code (x+a-1, z+b-1)}'s own (already fully
      * computed) transition list.
      *
-     * @return whether this transition was fully handled (nothing to write, or written) and the
-     *         caller may advance past it; {@code false} means a real write here would reach
-     *         Sable's own forcing fallback for an unready cross-chunk neighbour -- this exact
-     *         transition is deferred, UNWRITTEN and un-advanced, for a later retry
+     * @return ADVANCE for a completed transition, DEFER for an unready border, or ABORT for
+     *         shared budget exhaustion. Neither DEFER nor ABORT consumes the transition.
      *
      * <p>MINECRAFT-630 review (comment 58414/58415): this pass used to write straight through a
      * level-based write with no readiness check at all, even at a column on this chunk's own edge
@@ -1107,8 +1102,9 @@ public final class ChunkSmoothing {
      * {@code center.topSolidY()}'s depth -- only {@code borderNeighboursReady}'s own neighbour
      * lookups (for a column actually at the edge) ever need to resolve a DIFFERENT chunk.
      */
-    private static boolean smoothTransition(ServerLevel level, LevelChunk chunk, ChunkPos pos, int x, int z, int dx, int dz,
-            List<Transition>[][] transitionsAround, int index, Transition center) {
+    private static ColumnSweep.StepOutcome smoothTransition(ServerLevel level, LevelChunk chunk, ChunkPos pos,
+            int x, int z, int dx, int dz, List<Transition>[][] transitionsAround, int index, Transition center,
+            TickWriteBudget tickBudget) {
         boolean ceiling = center.ceiling();
         int centerOriented = CaveTransitionMath.orient(center.topSolidY(), ceiling) + 1;
         int[][] around = new int[3][3];
@@ -1136,24 +1132,25 @@ public final class ChunkSmoothing {
         Anchor anchor = ceiling ? Anchor.CEILING : Anchor.FLOOR;
 
         if (plan.outcome() == SmoothColumnRules.Outcome.BLOCKED || plan.outcome() == SmoothColumnRules.Outcome.UNCHANGED) {
-            return true; // nothing to write -- always safe to advance, no neighbour dependency involved
+            return ColumnSweep.StepOutcome.ADVANCE;
         }
         if (SmoothColumnRules.fluidAboveLayer(plan.outcome(), top.getY(), openSide.getY(),
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
-            return true;
+            return ColumnSweep.StepOutcome.ADVANCE;
         }
         if ((dx == 0 || dx == 15 || dz == 0 || dz == 15) && !borderNeighboursReady(level, pos, dx, dz)) {
-            return false; // a real underground/overhang write here would risk Sable's own forcing fallback -- defer, don't force it ourselves
+            return ColumnSweep.StepOutcome.DEFER;
         }
 
-        switch (plan.outcome()) {
-            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION ->
-                    setViaChunk(level, chunk, openSide, partial(layered, plan.layers(), anchor));
-            case DROP_TO_EMPTY -> setViaChunk(level, chunk, top, Blocks.AIR.defaultBlockState());
-            case DROP_TO_PARTIAL -> setViaChunk(level, chunk, top, partial(layered, plan.layers(), anchor));
-            default -> { }
-        }
-        return true;
+        return tickBudget.tryInteriorWrite(System.nanoTime(), () -> {
+            switch (plan.outcome()) {
+                case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION ->
+                        setViaChunk(level, chunk, openSide, partial(layered, plan.layers(), anchor));
+                case DROP_TO_EMPTY -> setViaChunk(level, chunk, top, Blocks.AIR.defaultBlockState());
+                case DROP_TO_PARTIAL -> setViaChunk(level, chunk, top, partial(layered, plan.layers(), anchor));
+                default -> throw new IllegalStateException("Unexpected interior write: " + plan.outcome());
+            }
+        });
     }
 
     private static BlockState partial(LayeredBlock layered, int layers, Anchor anchor) {
