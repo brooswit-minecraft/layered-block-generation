@@ -249,6 +249,8 @@ public final class ChunkSmoothing {
         final boolean[] surfaceNeedsSecondWrite = new boolean[CHUNK_COLUMNS];
         final boolean[] surfaceSecondWriteIsSnow = new boolean[CHUNK_COLUMNS];
         final BlockState[] surfaceExpectedTopState = new BlockState[CHUNK_COLUMNS];
+        // Keep the intended state, not a readback that could already be another mod's replacement.
+        final BlockState[] expectedGrassCover = new BlockState[CHUNK_COLUMNS];
 
         private int surfaceStepCount(int col) {
             return surfaceNeedsSecondWrite[col] ? 2 : 1;
@@ -556,13 +558,19 @@ public final class ChunkSmoothing {
                 // (nothing written) rather than overwriting or deferring again -- the plan step 0
                 // made for THIS state no longer applies to whatever is there now.
                 boolean snow = progress.surfaceSecondWriteIsSnow[col];
+                boolean sourceMatches = chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col]);
+                if (!snow) {
+                    return SmoothColumnRules.resumeGrassConversion(sourceMatches, progress.expectedGrassCover[col],
+                            chunk.getBlockState(top.above()), tickBudget,
+                            () -> borderNeighboursReady(level, pos, dx, dz),
+                            () -> setViaChunk(level, chunk, top, Blocks.DIRT.defaultBlockState()));
+                }
                 return SmoothColumnRules.resumeConversion(
-                        chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col]), snow,
+                        sourceMatches, snow,
                         () -> !chunk.getFluidState(top.above()).isEmpty(), tickBudget,
                         () -> borderNeighboursReady(level, pos, dx, dz),
-                        () -> setViaChunk(level, chunk, top, snow
-                                ? partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR)
-                                : Blocks.DIRT.defaultBlockState()));
+                        () -> setViaChunk(level, chunk, top,
+                                partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR)));
             }
 
             if (StructureBounds.containsAny(progress.structures, x, z)) {
@@ -604,7 +612,7 @@ public final class ChunkSmoothing {
                 return ColumnSweep.StepOutcome.DEFER; // THIS column's own write would trigger Sable's own forcing fallback -- leave it pending, try a different column instead
             }
 
-            applySurfacePlan(level, chunk, top, layered, plan);
+            BlockState rise = applySurfacePlan(level, chunk, top, layered, plan);
             if (cost > 0) {
                 tickBudget.consume(1); // this step's own write; a conversion outcome's second write is charged separately at step index 1
             }
@@ -615,6 +623,7 @@ public final class ChunkSmoothing {
                 // before ever converting top, so a changed-in-the-meantime replacement is cancelled
                 // rather than overwritten.
                 progress.surfaceSecondWriteIsSnow[col] = plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION;
+                if (!progress.surfaceSecondWriteIsSnow[col]) progress.expectedGrassCover[col] = rise;
                 progress.surfaceExpectedTopState[col] = topState;
                 progress.surfaceNeedsSecondWrite[col] = true; // ColumnSweep reads this right after this lambda returns, growing this lane from 1 to 2 steps
             }
@@ -705,16 +714,21 @@ public final class ChunkSmoothing {
      * separately, as its own later step, re-checking border readiness fresh for it; see that
      * method's own comment 58484 note for why (answering the review's exact question: this pass
      * used to write both unconditionally together, with no readiness re-check between them).
+     *
+     * @return the intended cover for a rise, otherwise null
      */
-    private static void applySurfacePlan(ServerLevel level, LevelChunk chunk, BlockPos top, LayeredBlock layered, SmoothColumnRules.Plan plan) {
+    private static BlockState applySurfacePlan(ServerLevel level, LevelChunk chunk, BlockPos top, LayeredBlock layered, SmoothColumnRules.Plan plan) {
         switch (plan.outcome()) {
-            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION ->
-                    // The surface rises into the air above: add a layered block there.
-                    setViaChunk(level, chunk, top.above(), partial(layered, plan.layers(), Anchor.FLOOR));
+            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> {
+                BlockState rise = partial(layered, plan.layers(), Anchor.FLOOR);
+                setViaChunk(level, chunk, top.above(), rise);
+                return rise;
+            }
             case DROP_TO_EMPTY -> setViaChunk(level, chunk, top, Blocks.AIR.defaultBlockState()); // blocks above it are air
             case DROP_TO_PARTIAL -> setViaChunk(level, chunk, top, partial(layered, plan.layers(), Anchor.FLOOR));
             case BLOCKED, UNCHANGED -> { /* no writes */ }
         }
+        return null;
     }
 
     /**
