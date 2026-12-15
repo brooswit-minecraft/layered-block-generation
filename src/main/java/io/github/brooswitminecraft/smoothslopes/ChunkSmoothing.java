@@ -539,6 +539,13 @@ public final class ChunkSmoothing {
             int x = pos.getMinBlockX() + dx;
             int z = pos.getMinBlockZ() + dz;
 
+            int surface = progress.natural[dx + 1][dz + 1];
+            int minY = level.getMinBuildHeight();
+            int maxY = level.getMaxBuildHeight();
+            if (!SmoothColumnRules.canInspectTop(surface - 1, false, minY, maxY)
+                    || (stepIndex == 1 && surface >= maxY)) {
+                return ColumnSweep.StepOutcome.ADVANCE;
+            }
             if (stepIndex == 1) {
                 // The second, previously-deferred write of a RISE_WITH_*_CONVERSION column started
                 // below. top is fully determined by col/progress.natural (immutable once startChunk
@@ -547,7 +554,6 @@ public final class ChunkSmoothing {
                 // own real decision is remembered in surfaceSecondWriteIsSnow and read back here
                 // unchanged, so a deferral spanning ticks can never silently reinterpret a pending
                 // snow conversion as a grass one (or vice versa).
-                int surface = progress.natural[dx + 1][dz + 1];
                 BlockPos top = new BlockPos(x, surface - 1, z);
 
                 // MINECRAFT-630 review (comment 58503/58504): revalidate top's own source state
@@ -582,7 +588,6 @@ public final class ChunkSmoothing {
                     around[a][b] = progress.natural[dx + a][dz + b];
                 }
             }
-            int surface = around[1][1]; // top of the highest solid block
             BlockPos top = new BlockPos(x, surface - 1, z);
             BlockState topState = chunk.getBlockState(top);
             // A thin snow layer is resolved directly to the mod's layered-snow block rather than through
@@ -595,12 +600,12 @@ public final class ChunkSmoothing {
                     : isSnow ? SmoothColumnRules.TopKind.SNOW
                     : topState.is(Blocks.GRASS_BLOCK) || topState.is(Blocks.MYCELIUM) || topState.is(Blocks.PODZOL) ? SmoothColumnRules.TopKind.GRASSY
                     : SmoothColumnRules.TopKind.PLAIN;
-            boolean coverIsAir = chunk.getBlockState(top.above()).isAir();
+            boolean coverIsAir = surface == maxY || chunk.getBlockState(top.above()).isAir();
             boolean belowOccludes = chunk.getBlockState(top.below()).canOcclude();
             SurfaceSmoother.Cell cell = SurfaceSmoother.cellOf(SurfaceSmoother.target(around));
             SmoothColumnRules.Plan plan = SmoothColumnRules.plan(kind, coverIsAir, belowOccludes, surface, cell);
 
-            if (SmoothColumnRules.fluidAboveLayer(plan.outcome(), top.getY(), surface,
+            if (SmoothColumnRules.layerBlocked(plan.outcome(), top.getY(), surface, minY, maxY,
                     y -> !chunk.getFluidState(x, y, z).isEmpty())) {
                 return ColumnSweep.StepOutcome.ADVANCE;
             }
@@ -1065,7 +1070,7 @@ public final class ChunkSmoothing {
             }
             pos.move(0, -1, 0);
         }
-        if (source.getBlockState(pos.above()).is(Blocks.SNOW)) {
+        if (pos.getY() + 1 < source.getMaxBuildHeight() && source.getBlockState(pos.above()).is(Blocks.SNOW)) {
             pos.move(0, 1, 0);
         }
         if (roundLayered && pos.getY() > minY) {
@@ -1120,6 +1125,11 @@ public final class ChunkSmoothing {
             int x, int z, int dx, int dz, List<Transition>[][] transitionsAround, int index, Transition center,
             TickWriteBudget tickBudget) {
         boolean ceiling = center.ceiling();
+        int minY = level.getMinBuildHeight();
+        int maxY = level.getMaxBuildHeight();
+        if (!SmoothColumnRules.canInspectTop(center.topSolidY(), ceiling, minY, maxY)) {
+            return ColumnSweep.StepOutcome.ADVANCE;
+        }
         int centerOriented = CaveTransitionMath.orient(center.topSolidY(), ceiling) + 1;
         int[][] around = new int[3][3];
         for (int a = 0; a < 3; a++) {
@@ -1139,7 +1149,7 @@ public final class ChunkSmoothing {
         SmoothColumnRules.TopKind kind = layered == null ? SmoothColumnRules.TopKind.NONE : SmoothColumnRules.TopKind.PLAIN;
         BlockPos openSide = new BlockPos(x, CaveTransitionMath.orient(centerOriented, ceiling), z);
         BlockPos supportSide = new BlockPos(x, CaveTransitionMath.orient(centerOriented - 2, ceiling), z);
-        boolean coverIsAir = chunk.getBlockState(openSide).isAir();
+        boolean coverIsAir = openSide.getY() == maxY || chunk.getBlockState(openSide).isAir();
         boolean supported = chunk.getBlockState(supportSide).canOcclude();
         SurfaceSmoother.Cell cell = SurfaceSmoother.cellOf(SurfaceSmoother.target(around));
         SmoothColumnRules.Plan plan = SmoothColumnRules.plan(kind, coverIsAir, supported, centerOriented, cell);
@@ -1148,7 +1158,7 @@ public final class ChunkSmoothing {
         if (plan.outcome() == SmoothColumnRules.Outcome.BLOCKED || plan.outcome() == SmoothColumnRules.Outcome.UNCHANGED) {
             return ColumnSweep.StepOutcome.ADVANCE;
         }
-        if (SmoothColumnRules.fluidAboveLayer(plan.outcome(), top.getY(), openSide.getY(),
+        if (SmoothColumnRules.layerBlocked(plan.outcome(), top.getY(), openSide.getY(), minY, maxY,
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
             return ColumnSweep.StepOutcome.ADVANCE;
         }

@@ -68,13 +68,21 @@ public final class SmoothColumnRules {
         return ColumnSweep.StepOutcome.ADVANCE;
     }
 
-    /** Probe world-up from the actual write destination, even for inverted cave ceilings. */
-    static boolean fluidAboveLayer(Outcome outcome, int topY, int openY, IntPredicate wetAt) {
-        return switch (outcome) {
-            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> wetAt.test(openY + 1);
-            case DROP_TO_PARTIAL -> wetAt.test(topY + 1);
-            case BLOCKED, UNCHANGED, DROP_TO_EMPTY -> false;
-        };
+    /** A floor needs support below; a ceiling needs both room below and support above. */
+    static boolean canInspectTop(int topY, boolean ceiling, int minY, int maxY) {
+        return topY > minY && topY < maxY && (!ceiling || topY + 1 < maxY);
+    }
+
+    /** An out-of-world destination is blocked; above the last legal cell there is no fluid. */
+    static boolean layerBlocked(Outcome outcome, int topY, int openY, int minY, int maxY, IntPredicate wetAt) {
+        int destination;
+        switch (outcome) {
+            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> destination = openY;
+            case DROP_TO_PARTIAL -> destination = topY;
+            default -> { return false; }
+        }
+        return destination < minY || destination >= maxY
+                || (destination + 1 < maxY && wetAt.test(destination + 1));
     }
 
     /**

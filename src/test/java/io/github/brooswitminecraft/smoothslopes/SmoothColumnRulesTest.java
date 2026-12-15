@@ -29,19 +29,19 @@ class SmoothColumnRulesTest {
         var lava = Map.of(top, "lava");
         for (Outcome rise : new Outcome[] {Outcome.RISE, Outcome.RISE_WITH_GRASS_CONVERSION,
                 Outcome.RISE_WITH_SNOW_CONVERSION}) {
-            assertTrue(SmoothColumnRules.fluidAboveLayer(rise, top, SURFACE, water::containsKey));
-            assertFalse(SmoothColumnRules.fluidAboveLayer(rise, top, SURFACE, y -> false));
+            assertTrue(SmoothColumnRules.layerBlocked(rise, top, SURFACE, -64, 320, water::containsKey));
+            assertFalse(SmoothColumnRules.layerBlocked(rise, top, SURFACE, -64, 320, y -> false));
         }
-        assertTrue(SmoothColumnRules.fluidAboveLayer(Outcome.RISE, top, top - 1, lava::containsKey));
-        assertFalse(SmoothColumnRules.fluidAboveLayer(Outcome.RISE, top, top - 1, y -> y == top - 2));
+        assertTrue(SmoothColumnRules.layerBlocked(Outcome.RISE, top, top - 1, -64, 320, lava::containsKey));
+        assertFalse(SmoothColumnRules.layerBlocked(Outcome.RISE, top, top - 1, -64, 320, y -> y == top - 2));
     }
 
     @Test
     void partialDropsCheckAboveTheOriginalTopEvenOnCeilings() {
         int top = SURFACE - 1;
-        assertTrue(SmoothColumnRules.fluidAboveLayer(Outcome.DROP_TO_PARTIAL, top, top - 1, y -> y == SURFACE));
-        assertFalse(SmoothColumnRules.fluidAboveLayer(Outcome.DROP_TO_PARTIAL, top, SURFACE, y -> false));
-        assertFalse(SmoothColumnRules.fluidAboveLayer(Outcome.DROP_TO_EMPTY, top, SURFACE, y -> true));
+        assertTrue(SmoothColumnRules.layerBlocked(Outcome.DROP_TO_PARTIAL, top, top - 1, -64, 320, y -> y == SURFACE));
+        assertFalse(SmoothColumnRules.layerBlocked(Outcome.DROP_TO_PARTIAL, top, SURFACE, -64, 320, y -> false));
+        assertFalse(SmoothColumnRules.layerBlocked(Outcome.DROP_TO_EMPTY, top, SURFACE, -64, 320, y -> true));
     }
 
     @Test
