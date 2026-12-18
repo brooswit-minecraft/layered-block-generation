@@ -663,8 +663,8 @@ public final class ChunkSmoothing {
      *         1 and 14 reach the adjacent chunk too, and a corner column also reaches the diagonal
      *         one. Never forces or waits on anything itself.
      *
-     * <p>Called by {@link #stepSurfaceColumn} for the surface pass and {@link #smoothTransition}
-     * for the underground/overhang pass -- the identical guard, since both write through the same
+     * <p>Called by {@link #stepSurfaceColumn} for the surface pass and, through {@link
+     * #interiorNeighboursReady}, by {@link #smoothTransition} for the underground/overhang pass -- the identical guard, since both write through the same
      * {@code LevelChunk.setBlockState} path Sable's mixin wraps, and a column at a chunk edge is a
      * chunk edge regardless of which pass reaches it.
      */
@@ -677,6 +677,55 @@ public final class ChunkSmoothing {
             }
         }
         return true;
+    }
+
+    /**
+     * {@link #borderNeighboursReady} for the underground pass, which also honours {@link
+     * DebugBorderHold}: an operator can hold a chunk as not ready so a live run can watch an
+     * eligible deep write wait and then land. The hold only ever adds a wait.
+     */
+    private static boolean interiorNeighboursReady(ServerLevel level, ChunkPos pos, int dx, int dz) {
+        for (SableReach.Offset offset : SableReach.chunkOffsets(dx, dz)) {
+            int chunkX = pos.x + offset.x();
+            int chunkZ = pos.z + offset.z();
+            if (DebugBorderHold.holds(chunkX, chunkZ) || !neighbourReadiness.ready(level, chunkX, chunkZ)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * For the debug log: this chunk's own readiness, then every chunk a write at {@code (dx, dz)}
+     * needs, each with Sable's two signals and whether a debug hold applies. Reads only; never
+     * forces or waits on anything.
+     */
+    private static String readinessDetail(ServerLevel level, ChunkPos pos, int dx, int dz) {
+        StringBuilder detail = new StringBuilder("this chunk ").append(chunkReadiness(level, pos.x, pos.z));
+        for (SableReach.Offset offset : SableReach.chunkOffsets(dx, dz)) {
+            detail.append("; needs ").append(chunkReadiness(level, pos.x + offset.x(), pos.z + offset.z()));
+        }
+        return detail.toString();
+    }
+
+    private static String chunkReadiness(ServerLevel level, int chunkX, int chunkZ) {
+        String where = chunkX + "," + chunkZ;
+        String held = DebugBorderHold.holds(chunkX, chunkZ) ? ", held by debug command" : "";
+        ChunkHolder holder = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
+        if (holder == null) {
+            return where + " not loaded" + held;
+        }
+        return where + " generation FULL " + (generationFull(holder) ? "yes" : "no")
+                + ", ticket FULL " + (ticketFullComplete(holder) ? "yes" : "no") + held;
+    }
+
+    private static boolean generationFull(ChunkHolder holder) {
+        return NonBlockingRead.orNullOnExceptionalCompletion(() -> holder.getChunkIfPresent(ChunkStatus.FULL)) instanceof LevelChunk;
+    }
+
+    private static boolean ticketFullComplete(ChunkHolder holder) {
+        return NonBlockingRead.isReadyNonBlocking(
+                holder.getFullChunkFuture(), ChunkResult.error("pending"), ChunkResult::isSuccess);
     }
 
     /**
@@ -702,10 +751,7 @@ public final class ChunkSmoothing {
         if (holder == null) {
             return false;
         }
-        boolean generationFull = NonBlockingRead.orNullOnExceptionalCompletion(() -> holder.getChunkIfPresent(ChunkStatus.FULL)) instanceof LevelChunk;
-        boolean ticketFullComplete = NonBlockingRead.isReadyNonBlocking(
-                holder.getFullChunkFuture(), ChunkResult.error("pending"), ChunkResult::isSuccess);
-        return SableReadiness.ready(generationFull, ticketFullComplete);
+        return SableReadiness.ready(generationFull(holder), ticketFullComplete(holder));
     }
 
     /**
@@ -960,7 +1006,7 @@ public final class ChunkSmoothing {
             if (applied[0] != null) {
                 interiorWriteObserver.accept(applied[0]);
             }
-            noteBorderDeferral(progress, key, wasPending, x, z, center, outcome, applied[0]);
+            noteBorderDeferral(level, pos, dx, dz, progress, key, wasPending, x, z, center, outcome, applied[0]);
             return outcome;
         });
     }
@@ -991,8 +1037,9 @@ public final class ChunkSmoothing {
      * DEBUG for this package to see the lines in the server log. Logging only; it never changes
      * the outcome.
      */
-    private static void noteBorderDeferral(ChunkProgress progress, long key, boolean wasPending, int x, int z,
-            Transition center, ColumnSweep.StepOutcome outcome, AppliedWrite applied) {
+    private static void noteBorderDeferral(ServerLevel level, ChunkPos pos, int dx, int dz, ChunkProgress progress,
+            long key, boolean wasPending, int x, int z, Transition center, ColumnSweep.StepOutcome outcome,
+            AppliedWrite applied) {
         if (DeferredWriteEvents.pendingAfter(wasPending, outcome)) {
             progress.deferredInterior.add(key);
         } else {
@@ -1000,14 +1047,20 @@ public final class ChunkSmoothing {
         }
         DeferredWriteEvents.Write write = applied == null ? DeferredWriteEvents.Write.NONE
                 : applied.landed() ? DeferredWriteEvents.Write.LANDED : DeferredWriteEvents.Write.REJECTED;
+        DeferredWriteEvents.Event event = DeferredWriteEvents.classify(wasPending, outcome, write);
+        if (event == DeferredWriteEvents.Event.NONE || !SmoothSlopesMod.LOGGER.isDebugEnabled()) {
+            return;
+        }
         String kind = center.ceiling() ? "ceiling" : "floor";
         int y = center.topSolidY();
-        switch (DeferredWriteEvents.classify(wasPending, outcome, write)) {
+        switch (event) {
             case DEFERRED -> SmoothSlopesMod.LOGGER.debug(
-                    "Deferred {} transition at {} {} {}: neighbouring chunk not ready", kind, x, y, z);
+                    "Deferred {} transition at {} {} {}: neighbouring chunk not ready ({})",
+                    kind, x, y, z, readinessDetail(level, pos, dx, dz));
             case APPLIED -> SmoothSlopesMod.LOGGER.debug(
-                    "Applied deferred {} write (transition at {} {} {}) to {}: {} -> {}",
-                    kind, x, y, z, applied.pos().toShortString(), applied.before(), applied.after());
+                    "Applied deferred {} write (transition at {} {} {}) to {}: {} -> {} ({})",
+                    kind, x, y, z, applied.pos().toShortString(), applied.before(), applied.after(),
+                    readinessDetail(level, pos, dx, dz));
             case NOT_APPLIED -> SmoothSlopesMod.LOGGER.debug(
                     "Deferred {} write (transition at {} {} {}) to {} did not take: wanted {}, chunk holds {}",
                     kind, x, y, z, applied.pos().toShortString(), applied.requested(), applied.after());
@@ -1237,7 +1290,7 @@ public final class ChunkSmoothing {
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
             return ColumnSweep.StepOutcome.ADVANCE;
         }
-        if (!borderNeighboursReady(level, pos, dx, dz)) {
+        if (!interiorNeighboursReady(level, pos, dx, dz)) {
             return ColumnSweep.StepOutcome.DEFER;
         }
 

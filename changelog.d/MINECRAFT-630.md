@@ -165,3 +165,9 @@ bump: minor
   write" only when a write actually ran and the chunk kept the requested state, with the written
   block and its old and new state; a transition that no longer needs a write is logged as
   "resolved with no write" instead, so a live run counts real writes, not cursor advances.
+- Added: operator-only debug commands for checking the underground pass live. `/smoothslopes debug
+  hold <x> <z>` (or `hold all`) makes the underground pass treat that chunk (or every chunk) as not
+  ready for Sable, so every eligible floor or ceiling write within reach of it waits; `/smoothslopes
+  debug release` lets them through. With DEBUG logging on, each deferred and applied line also
+  lists the readiness of the chunk being smoothed and of every chunk the write needs. Off unless
+  used; it only ever adds waits, and the surface pass ignores it.
