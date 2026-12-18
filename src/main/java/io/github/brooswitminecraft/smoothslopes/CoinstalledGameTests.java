@@ -265,6 +265,9 @@ public final class CoinstalledGameTests {
         int blockedZ = pos.z;
         boolean[] neighbourReady = {false};
         int[] askedAboutNeighbour = {0};
+        List<ChunkSmoothing.AppliedWrite> writes = new java.util.ArrayList<>();
+        java.util.function.Consumer<ChunkSmoothing.AppliedWrite> previousObserver = ChunkSmoothing.interiorWriteObserver;
+        ChunkSmoothing.interiorWriteObserver = writes::add;
         ChunkSmoothing.NeighbourReadiness previous = ChunkSmoothing.neighbourReadiness;
         ChunkSmoothing.neighbourReadiness = (l, chunkX, chunkZ) -> {
             if (chunkX == blockedX && chunkZ == blockedZ) {
@@ -283,6 +286,7 @@ public final class CoinstalledGameTests {
             helper.assertFalse(progress.interiorWork.allDone(), "the edge floor must stay pending, not be skipped");
             helper.assertTrue(level.getBlockState(open).isAir(), "nothing may be written while the neighbour isn't ready");
             helper.assertTrue(budget.remaining() == 10, "a deferred write must not spend budget");
+            helper.assertTrue(writes.isEmpty(), "no write may run while the neighbour isn't ready");
 
             // A later attempt with the neighbour still unavailable changes nothing.
             helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
@@ -297,13 +301,19 @@ public final class CoinstalledGameTests {
                     "the resumed write must place a real layered block above the floor");
             helper.assertTrue(progress.interiorWork.allDone(), "the floor's lane must complete after its one write");
             helper.assertTrue(budget.remaining() == 9, "exactly one write must be spent");
+            helper.assertTrue(writes.size() == 1, "exactly one write must actually run, not just a cursor advance");
+            ChunkSmoothing.AppliedWrite applied = writes.get(0);
+            helper.assertTrue(applied.pos().equals(open), "a floor RISE must write the open block above the floor");
+            helper.assertTrue(applied.before().isAir() && applied.after().equals(written) && applied.landed(),
+                    "the recorded write must go from air to the layered block the chunk now holds");
 
             helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
                     "nothing is left to do after the resumed write");
-            helper.assertTrue(budget.remaining() == 9 && level.getBlockState(open).equals(written),
+            helper.assertTrue(budget.remaining() == 9 && level.getBlockState(open).equals(written) && writes.size() == 1,
                     "the resumed write must happen exactly once");
         } finally {
             ChunkSmoothing.neighbourReadiness = previous;
+            ChunkSmoothing.interiorWriteObserver = previousObserver;
         }
         helper.succeed();
     }

@@ -271,7 +271,7 @@ public final class ChunkSmoothing {
         // isn't fully populated until phase A finishes), since a column's own transitions must
         // still complete in order, one write-decision at a time.
         final ColumnSweep interiorWork = new ColumnSweep(CHUNK_COLUMNS, this::haloTransitionCount);
-        // (col, transition index) pairs deferred for an unready neighbour, for noteBorderDeferral's log only.
+        // (col, transition index) pairs held back for an unready neighbour, for noteBorderDeferral's log only.
         final java.util.Set<Long> deferredInterior = new java.util.HashSet<>();
 
         ChunkProgress(int[][] natural, List<StructureBounds> structures) {
@@ -952,30 +952,68 @@ public final class ChunkSmoothing {
                 }
             }
             Transition center = own.get(transitionIndex);
+            long key = ((long) col << 32) | (transitionIndex & 0xffffffffL);
+            boolean wasPending = progress.deferredInterior.contains(key);
+            AppliedWrite[] applied = new AppliedWrite[1];
             ColumnSweep.StepOutcome outcome = smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex,
-                    center, tickBudget);
-            noteBorderDeferral(progress, col, transitionIndex, x, z, center, outcome);
+                    center, tickBudget, write -> applied[0] = write);
+            if (applied[0] != null) {
+                interiorWriteObserver.accept(applied[0]);
+            }
+            noteBorderDeferral(progress, key, wasPending, x, z, center, outcome, applied[0]);
             return outcome;
         });
     }
 
     /**
-     * Debug-level evidence for live runs: logs once when a deep floor/ceiling write is deferred
-     * because a neighbouring chunk isn't ready for Sable, and once when that same transition is
-     * later written. Turn on DEBUG for this package to see the pair in the server log. Logging
-     * only; it never changes the outcome.
+     * One interior write as it actually ran: the block it targeted, what was there before, what
+     * was asked for, and what the chunk holds afterwards.
      */
-    private static void noteBorderDeferral(ChunkProgress progress, int col, int transitionIndex, int x, int z,
-            Transition center, ColumnSweep.StepOutcome outcome) {
-        long key = ((long) col << 32) | (transitionIndex & 0xffffffffL);
-        if (outcome == ColumnSweep.StepOutcome.DEFER) {
-            if (progress.deferredInterior.add(key)) {
-                SmoothSlopesMod.LOGGER.debug("Deferred {} write at {} {} {}: neighbouring chunk not ready",
-                        center.ceiling() ? "ceiling" : "floor", x, center.topSolidY(), z);
-            }
-        } else if (outcome == ColumnSweep.StepOutcome.ADVANCE && progress.deferredInterior.remove(key)) {
-            SmoothSlopesMod.LOGGER.debug("Resumed deferred {} write at {} {} {}",
-                    center.ceiling() ? "ceiling" : "floor", x, center.topSolidY(), z);
+    record AppliedWrite(BlockPos pos, BlockState before, BlockState requested, BlockState after) {
+        boolean landed() {
+            return after.equals(requested);
+        }
+    }
+
+    /**
+     * Sees every interior write as it actually ran, never a step that only advanced. A no-op in
+     * live play; GameTests swap it to count real writes and restore it afterwards.
+     */
+    static java.util.function.Consumer<AppliedWrite> interiorWriteObserver = write -> { };
+
+    /**
+     * Debug-level evidence for live runs. Logs once when a deep floor/ceiling transition is held
+     * back because a neighbouring chunk isn't ready for Sable, and once when that transition is
+     * resolved: "Applied deferred ... write" only when a write actually ran and the chunk kept the
+     * requested state, with the block it wrote and its old and new state; otherwise "did not take"
+     * or "resolved with no write" (see {@link DeferredWriteEvents}). The transition Y identifies a
+     * DROP's target; a RISE writes the open-side block, which the applied line names. Turn on
+     * DEBUG for this package to see the lines in the server log. Logging only; it never changes
+     * the outcome.
+     */
+    private static void noteBorderDeferral(ChunkProgress progress, long key, boolean wasPending, int x, int z,
+            Transition center, ColumnSweep.StepOutcome outcome, AppliedWrite applied) {
+        if (DeferredWriteEvents.pendingAfter(wasPending, outcome)) {
+            progress.deferredInterior.add(key);
+        } else {
+            progress.deferredInterior.remove(key);
+        }
+        DeferredWriteEvents.Write write = applied == null ? DeferredWriteEvents.Write.NONE
+                : applied.landed() ? DeferredWriteEvents.Write.LANDED : DeferredWriteEvents.Write.REJECTED;
+        String kind = center.ceiling() ? "ceiling" : "floor";
+        int y = center.topSolidY();
+        switch (DeferredWriteEvents.classify(wasPending, outcome, write)) {
+            case DEFERRED -> SmoothSlopesMod.LOGGER.debug(
+                    "Deferred {} transition at {} {} {}: neighbouring chunk not ready", kind, x, y, z);
+            case APPLIED -> SmoothSlopesMod.LOGGER.debug(
+                    "Applied deferred {} write (transition at {} {} {}) to {}: {} -> {}",
+                    kind, x, y, z, applied.pos().toShortString(), applied.before(), applied.after());
+            case NOT_APPLIED -> SmoothSlopesMod.LOGGER.debug(
+                    "Deferred {} write (transition at {} {} {}) to {} did not take: wanted {}, chunk holds {}",
+                    kind, x, y, z, applied.pos().toShortString(), applied.requested(), applied.after());
+            case RESOLVED_WITHOUT_WRITE -> SmoothSlopesMod.LOGGER.debug(
+                    "Deferred {} transition at {} {} {} resolved with no write", kind, x, y, z);
+            case NONE -> { }
         }
     }
 
@@ -1160,7 +1198,7 @@ public final class ChunkSmoothing {
      */
     private static ColumnSweep.StepOutcome smoothTransition(ServerLevel level, LevelChunk chunk, ChunkPos pos,
             int x, int z, int dx, int dz, List<Transition>[][] transitionsAround, int index, Transition center,
-            TickWriteBudget tickBudget) {
+            TickWriteBudget tickBudget, java.util.function.Consumer<AppliedWrite> onWrite) {
         boolean ceiling = center.ceiling();
         int minY = level.getMinBuildHeight();
         int maxY = level.getMaxBuildHeight();
@@ -1203,14 +1241,18 @@ public final class ChunkSmoothing {
             return ColumnSweep.StepOutcome.DEFER;
         }
 
+        BlockPos destination = switch (plan.outcome()) {
+            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> openSide;
+            case DROP_TO_EMPTY, DROP_TO_PARTIAL -> top;
+            default -> throw new IllegalStateException("Unexpected interior write: " + plan.outcome());
+        };
+        BlockState requested = plan.outcome() == SmoothColumnRules.Outcome.DROP_TO_EMPTY
+                ? Blocks.AIR.defaultBlockState()
+                : partial(layered, plan.layers(), anchor);
         return tickBudget.tryInteriorWrite(System.nanoTime(), () -> {
-            switch (plan.outcome()) {
-                case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION ->
-                        setViaChunk(level, chunk, openSide, partial(layered, plan.layers(), anchor));
-                case DROP_TO_EMPTY -> setViaChunk(level, chunk, top, Blocks.AIR.defaultBlockState());
-                case DROP_TO_PARTIAL -> setViaChunk(level, chunk, top, partial(layered, plan.layers(), anchor));
-                default -> throw new IllegalStateException("Unexpected interior write: " + plan.outcome());
-            }
+            BlockState before = chunk.getBlockState(destination);
+            setViaChunk(level, chunk, destination, requested);
+            onWrite.accept(new AppliedWrite(destination, before, requested, chunk.getBlockState(destination)));
         });
     }
 

@@ -159,5 +159,9 @@ bump: minor
   chunk at a corner, and defers the write until they are ready.
 - Testing: a new GameTest places a real deep cave floor one block in from a chunk edge, holds the
   neighbouring chunk unavailable, and checks that nothing is written or charged while it waits and
-  that the floor is written exactly once after the neighbour is ready. Deferred and resumed deep
-  border writes are also logged at DEBUG level, so a live run can confirm the pair in debug.log.
+  that the floor is written exactly once after the neighbour is ready, recording the one real
+  write (the open block above the floor, air to a layered block). Held-back deep border
+  transitions are also logged at DEBUG level. A resolution is logged as "Applied deferred ...
+  write" only when a write actually ran and the chunk kept the requested state, with the written
+  block and its old and new state; a transition that no longer needs a write is logged as
+  "resolved with no write" instead, so a live run counts real writes, not cursor advances.
