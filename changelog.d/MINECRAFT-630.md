@@ -170,4 +170,6 @@ bump: minor
   ready for Sable, so every eligible floor or ceiling write within reach of it waits; `/smoothslopes
   debug release` lets them through. With DEBUG logging on, each deferred and applied line also
   lists the readiness of the chunk being smoothed and of every chunk the write needs. Off unless
-  used; it only ever adds waits, and the surface pass ignores it.
+  used; it only ever adds waits, and the surface pass ignores it. A hold applies only to the
+  dimension it was set in and ends when that dimension unloads, so it never carries over to
+  another dimension or to the next world opened after save and quit.

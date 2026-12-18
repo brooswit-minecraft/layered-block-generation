@@ -6,6 +6,7 @@ import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 /**
@@ -15,9 +16,11 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  * <ul>
  *   <li>{@code /smoothslopes debug hold <x> <z>}: hold the chunk containing block x, z.</li>
  *   <li>{@code /smoothslopes debug hold all}: hold every chunk.</li>
- *   <li>{@code /smoothslopes debug release}: end every hold, so held writes go through.</li>
+ *   <li>{@code /smoothslopes debug release}: end every hold in this dimension, so held writes go through.</li>
  * </ul>
  *
+ * Each command acts only on the dimension it runs in, and holds end when that level unloads,
+ * so nothing carries over to another dimension or to the next world opened.
  * With DEBUG logging on for this package, the server log then shows each held write being
  * deferred and later applied, with the readiness of every chunk it needed.
  */
@@ -38,8 +41,10 @@ final class SmoothSlopesDebugCommand {
     }
 
     private static int holdAll(CommandContext<CommandSourceStack> context) {
-        DebugBorderHold.holdAll();
-        return report(context, "Holding every chunk for underground border writes until /smoothslopes debug release");
+        ServerLevel level = context.getSource().getLevel();
+        DebugBorderHold.holdAll(level);
+        return report(context, "Holding every chunk in " + level.dimension().location()
+                + " for underground border writes until /smoothslopes debug release");
     }
 
     private static int holdChunk(CommandContext<CommandSourceStack> context) {
@@ -47,16 +52,19 @@ final class SmoothSlopesDebugCommand {
         int z = IntegerArgumentType.getInteger(context, "z");
         int chunkX = x >> 4;
         int chunkZ = z >> 4;
-        DebugBorderHold.hold(chunkX, chunkZ);
-        return report(context, "Holding chunk " + chunkX + "," + chunkZ + " (blocks " + (chunkX << 4) + ".."
+        ServerLevel level = context.getSource().getLevel();
+        DebugBorderHold.hold(level, chunkX, chunkZ);
+        return report(context, "Holding chunk " + chunkX + "," + chunkZ + " in " + level.dimension().location() + " (blocks " + (chunkX << 4) + ".."
                 + ((chunkX << 4) + 15) + ", " + (chunkZ << 4) + ".." + ((chunkZ << 4) + 15)
                 + ") for underground border writes until /smoothslopes debug release");
     }
 
     private static int release(CommandContext<CommandSourceStack> context) {
-        String was = DebugBorderHold.describe();
-        DebugBorderHold.release();
-        return report(context, "Released the hold on " + was + "; held underground border writes go through on the next ticks");
+        ServerLevel level = context.getSource().getLevel();
+        String was = DebugBorderHold.describe(level);
+        DebugBorderHold.release(level);
+        return report(context, "Released the hold on " + was + " in " + level.dimension().location()
+                + "; held underground border writes go through on the next ticks");
     }
 
     private static int report(CommandContext<CommandSourceStack> context, String message) {

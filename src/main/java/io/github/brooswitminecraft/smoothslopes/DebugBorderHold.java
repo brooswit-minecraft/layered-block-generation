@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -13,41 +14,61 @@ import java.util.concurrent.ConcurrentHashMap;
  * every eligible write within Sable's reach of it waits. Releasing the hold lets those writes go
  * through on the next ticks, which shows both the wait and the real write in one live run. It
  * only ever makes the pass wait longer, never write sooner, and the surface pass ignores it.
+ *
+ * <p>MINECRAFT-630 review 6415969328: every hold belongs to one level (in play, the {@code
+ * ServerLevel} the command ran in, compared by identity), so a hold in one dimension never
+ * applies to another, and a world opened later in the same process starts with nothing held.
+ * {@link SmoothSlopesListener#onLevelUnload} also calls {@link #forget} so a level's holds don't
+ * outlive it. The level is an {@code Object} here so this stays free of Minecraft types and
+ * unit-testable.
  */
 final class DebugBorderHold {
-    private static volatile boolean all;
-    private static final Set<Long> chunks = ConcurrentHashMap.newKeySet();
+    private static final class Holds {
+        volatile boolean all;
+        final Set<Long> chunks = ConcurrentHashMap.newKeySet();
+    }
+
+    private static final Map<Object, Holds> HOLDS = new ConcurrentHashMap<>();
 
     private DebugBorderHold() {
     }
 
-    /** Whether the underground pass must treat this chunk as not ready. */
-    static boolean holds(int chunkX, int chunkZ) {
-        return all || (!chunks.isEmpty() && chunks.contains(key(chunkX, chunkZ)));
-    }
-
-    /** Holds every chunk until {@link #release}. */
-    static void holdAll() {
-        all = true;
-    }
-
-    /** Holds one chunk until {@link #release}. */
-    static void hold(int chunkX, int chunkZ) {
-        chunks.add(key(chunkX, chunkZ));
-    }
-
-    /** Ends every hold. */
-    static void release() {
-        all = false;
-        chunks.clear();
-    }
-
-    /** A short description of what is held, for command feedback. */
-    static String describe() {
-        if (all) {
-            return "every chunk";
+    /** Whether the underground pass must treat this chunk of {@code level} as not ready. */
+    static boolean holds(Object level, int chunkX, int chunkZ) {
+        if (HOLDS.isEmpty()) {
+            return false;
         }
-        return chunks.isEmpty() ? "nothing" : chunks.size() + " chunk(s)";
+        Holds holds = HOLDS.get(level);
+        return holds != null && (holds.all || holds.chunks.contains(key(chunkX, chunkZ)));
+    }
+
+    /** Holds every chunk of {@code level} until {@link #release}. */
+    static void holdAll(Object level) {
+        HOLDS.computeIfAbsent(level, l -> new Holds()).all = true;
+    }
+
+    /** Holds one chunk of {@code level} until {@link #release}. */
+    static void hold(Object level, int chunkX, int chunkZ) {
+        HOLDS.computeIfAbsent(level, l -> new Holds()).chunks.add(key(chunkX, chunkZ));
+    }
+
+    /** Ends every hold in {@code level}. */
+    static void release(Object level) {
+        HOLDS.remove(level);
+    }
+
+    /** Drops everything held for {@code level}; called when that level unloads. */
+    static void forget(Object level) {
+        HOLDS.remove(level);
+    }
+
+    /** A short description of what is held in {@code level}, for command feedback. */
+    static String describe(Object level) {
+        Holds holds = HOLDS.get(level);
+        if (holds == null || (!holds.all && holds.chunks.isEmpty())) {
+            return "nothing";
+        }
+        return holds.all ? "every chunk" : holds.chunks.size() + " chunk(s)";
     }
 
     private static long key(int chunkX, int chunkZ) {

@@ -688,7 +688,7 @@ public final class ChunkSmoothing {
         for (SableReach.Offset offset : SableReach.chunkOffsets(dx, dz)) {
             int chunkX = pos.x + offset.x();
             int chunkZ = pos.z + offset.z();
-            if (DebugBorderHold.holds(chunkX, chunkZ) || !neighbourReadiness.ready(level, chunkX, chunkZ)) {
+            if (DebugBorderHold.holds(level, chunkX, chunkZ) || !neighbourReadiness.ready(level, chunkX, chunkZ)) {
                 return false;
             }
         }
@@ -710,7 +710,7 @@ public final class ChunkSmoothing {
 
     private static String chunkReadiness(ServerLevel level, int chunkX, int chunkZ) {
         String where = chunkX + "," + chunkZ;
-        String held = DebugBorderHold.holds(chunkX, chunkZ) ? ", held by debug command" : "";
+        String held = DebugBorderHold.holds(level, chunkX, chunkZ) ? ", held by debug command" : "";
         ChunkHolder holder = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
         if (holder == null) {
             return where + " not loaded" + held;
