@@ -640,9 +640,11 @@ public final class ChunkSmoothing {
      * @return whether every ADJACENT chunk Sable's own {@code VoxelNeighborhoodState.getState}
      *         would need to resolve for a real write at this chunk's own column {@code (dx, dz)}
      *         is already loaded AND ready for SABLE's OWN fast path to resolve it (see {@link
-     *         #sableNeighbourReady}) -- always {@code true} for a non-border column, since none of
-     *         its 6 face-adjacent neighbours leave this chunk. Never forces or waits on anything
-     *         itself.
+     *         #sableNeighbourReady}) -- always {@code true} for a column at least two blocks
+     *         from every edge. Sable reads every block within Manhattan distance 2 of a write, not
+     *         just the 6 face neighbours, so {@link SableReach} lists the chunks to check: columns
+     *         1 and 14 reach the adjacent chunk too, and a corner column also reaches the diagonal
+     *         one. Never forces or waits on anything itself.
      *
      * <p>Called by {@link #stepSurfaceColumn} for the surface pass and {@link #smoothTransition}
      * for the underground/overhang pass -- the identical guard, since both write through the same
@@ -650,17 +652,12 @@ public final class ChunkSmoothing {
      * chunk edge regardless of which pass reaches it.
      */
     private static boolean borderNeighboursReady(ServerLevel level, ChunkPos pos, int dx, int dz) {
-        if (dx == 0 && !sableNeighbourReady(level, pos.x - 1, pos.z)) {
-            return false;
-        }
-        if (dx == 15 && !sableNeighbourReady(level, pos.x + 1, pos.z)) {
-            return false;
-        }
-        if (dz == 0 && !sableNeighbourReady(level, pos.x, pos.z - 1)) {
-            return false;
-        }
-        if (dz == 15 && !sableNeighbourReady(level, pos.x, pos.z + 1)) {
-            return false;
+        // Sable reads every block within Manhattan distance 2 of a write (each of the 6 neighbours'
+        // own neighbours), so columns 1 and 14 and the diagonal chunk at a corner count too.
+        for (SableReach.Offset offset : SableReach.chunkOffsets(dx, dz)) {
+            if (!sableNeighbourReady(level, pos.x + offset.x(), pos.z + offset.z())) {
+                return false;
+            }
         }
         return true;
     }
@@ -1162,7 +1159,7 @@ public final class ChunkSmoothing {
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
             return ColumnSweep.StepOutcome.ADVANCE;
         }
-        if ((dx == 0 || dx == 15 || dz == 0 || dz == 15) && !borderNeighboursReady(level, pos, dx, dz)) {
+        if (!borderNeighboursReady(level, pos, dx, dz)) {
             return ColumnSweep.StepOutcome.DEFER;
         }
 

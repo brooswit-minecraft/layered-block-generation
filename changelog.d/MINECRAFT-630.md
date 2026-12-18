@@ -152,3 +152,8 @@ bump: minor
   with something else, which would otherwise be silently overwritten. The second write now
   cancels (writes nothing, completes the column) instead of converting whenever the source block
   no longer matches what was originally observed.
+- Fixed: with Sable installed, writes two blocks in from a chunk edge (and at chunk corners) could
+  still force a synchronous neighbour chunk load. Sable recomputes the physics state of the changed
+  block and of each of its six neighbours, so one write reads blocks up to two away, not one. The
+  readiness guard now checks every neighbouring chunk within that reach, including the diagonal
+  chunk at a corner, and defers the write until they are ready.

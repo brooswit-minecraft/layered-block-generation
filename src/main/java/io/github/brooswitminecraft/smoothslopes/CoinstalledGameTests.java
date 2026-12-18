@@ -142,7 +142,7 @@ public final class CoinstalledGameTests {
         ServerLevel level = helper.getLevel();
         BlockPos origin = helper.absolutePos(BlockPos.ZERO);
         ChunkPos pos = new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4);
-        // An interior column (never 0 or 15), so Sable's own border-readiness guard never enters
+        // An interior column (at least two blocks from every edge), so Sable's own border-readiness guard never enters
         // into this test at all -- this is testing the SOURCE-STATE revalidation specifically.
         int dx = 8;
         int dz = 8;
