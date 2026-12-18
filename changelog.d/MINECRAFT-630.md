@@ -157,3 +157,7 @@ bump: minor
   block and of each of its six neighbours, so one write reads blocks up to two away, not one. The
   readiness guard now checks every neighbouring chunk within that reach, including the diagonal
   chunk at a corner, and defers the write until they are ready.
+- Testing: a new GameTest places a real deep cave floor one block in from a chunk edge, holds the
+  neighbouring chunk unavailable, and checks that nothing is written or charged while it waits and
+  that the floor is written exactly once after the neighbour is ready. Deferred and resumed deep
+  border writes are also logged at DEBUG level, so a live run can confirm the pair in debug.log.

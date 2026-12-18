@@ -207,4 +207,104 @@ public final class CoinstalledGameTests {
                 "the real replacement must be preserved -- the stale conversion must never overwrite it");
         helper.succeed();
     }
+
+    /**
+     * MINECRAFT-630 live-QA follow-up: proves, against real blocks and the real interior-pass code
+     * ({@link ChunkSmoothing#stepInteriorColumn} through {@code smoothTransition} and {@code
+     * borderNeighboursReady}), that a deep cave-floor write on a chunk edge waits while a
+     * neighbouring chunk isn't ready for Sable, writes nothing and spends nothing while it waits,
+     * and then writes exactly once after the neighbour becomes ready.
+     *
+     * <p>The column is one block in from the -x edge (local x = 1). Sable reads two blocks out
+     * from every write, so that column needs chunk x-1 even though its own face neighbours don't
+     * leave the chunk; before {@link SableReach} it wasn't guarded at all. A GameTest can't control
+     * when a real neighbour's ticket-level future completes, so this swaps {@link
+     * ChunkSmoothing#neighbourReadiness} for the one synchronous call and restores it after.
+     */
+    @GameTest(template = "flat_platform")
+    public static void deepBorderFloorWaitsForItsNeighbourThenWritesOnce(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos pos = new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4);
+        int dx = 1;
+        int dz = 8;
+        int x = pos.getMinBlockX() + dx;
+        int z = pos.getMinBlockZ() + dz;
+        int floorY = level.getMinBuildHeight() + 8;
+        BlockPos top = new BlockPos(x, floorY, z);
+        BlockPos open = top.above();
+
+        // A real deep cave floor: solid support and top, open space above.
+        level.setBlock(top.below(), Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(top, Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(open, Blocks.AIR.defaultBlockState(), 2);
+        level.setBlock(open.above(), Blocks.AIR.defaultBlockState(), 2);
+
+        // Every surrounding floor one block higher, so the real smoothing math gives a partial RISE
+        // into the open block above this floor.
+        int x0 = pos.getMinBlockX();
+        int z0 = pos.getMinBlockZ();
+        List<StructureBounds> structures = List.of(
+                new StructureBounds(x0, z0, x - 1, z0 + 15),
+                new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
+                new StructureBounds(x, z0, x, z - 1),
+                new StructureBounds(x, z + 1, x, z0 + 15));
+        ChunkSmoothing.ChunkProgress progress = new ChunkSmoothing.ChunkProgress(new int[18][18], structures);
+        for (int hx = 0; hx < 18; hx++) {
+            for (int hz = 0; hz < 18; hz++) {
+                progress.halo[hx][hz] = List.of(new UndergroundTransitionScan.Transition(false, floorY + 1));
+            }
+        }
+        progress.halo[dx + 1][dz + 1] = List.of(new UndergroundTransitionScan.Transition(false, floorY));
+
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        helper.assertTrue(chunk != null, "sanity: this test's own structure chunk must already be loaded");
+        TickWriteBudget budget = new TickWriteBudget(10);
+
+        int blockedX = pos.x - 1;
+        int blockedZ = pos.z;
+        boolean[] neighbourReady = {false};
+        int[] askedAboutNeighbour = {0};
+        ChunkSmoothing.NeighbourReadiness previous = ChunkSmoothing.neighbourReadiness;
+        ChunkSmoothing.neighbourReadiness = (l, chunkX, chunkZ) -> {
+            if (chunkX == blockedX && chunkZ == blockedZ) {
+                askedAboutNeighbour[0]++;
+                return neighbourReady[0];
+            }
+            return true;
+        };
+        try {
+            // Protected columns finish; the edge column defers and the sweep stops.
+            for (int i = 0; i < 300 && ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget); i++) {
+                // keep stepping
+            }
+            helper.assertTrue(askedAboutNeighbour[0] > 0,
+                    "a write at local x = 1 must check chunk x-1, which Sable reads two blocks out");
+            helper.assertFalse(progress.interiorWork.allDone(), "the edge floor must stay pending, not be skipped");
+            helper.assertTrue(level.getBlockState(open).isAir(), "nothing may be written while the neighbour isn't ready");
+            helper.assertTrue(budget.remaining() == 10, "a deferred write must not spend budget");
+
+            // A later attempt with the neighbour still unavailable changes nothing.
+            helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
+                    "with only the blocked edge left, a step must report no progress");
+            helper.assertTrue(level.getBlockState(open).isAir(), "still nothing written while the neighbour isn't ready");
+
+            neighbourReady[0] = true;
+            helper.assertTrue(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
+                    "once the neighbour is ready the pending floor must write");
+            BlockState written = level.getBlockState(open);
+            helper.assertTrue(written.getBlock() instanceof LayeredBlock,
+                    "the resumed write must place a real layered block above the floor");
+            helper.assertTrue(progress.interiorWork.allDone(), "the floor's lane must complete after its one write");
+            helper.assertTrue(budget.remaining() == 9, "exactly one write must be spent");
+
+            helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
+                    "nothing is left to do after the resumed write");
+            helper.assertTrue(budget.remaining() == 9 && level.getBlockState(open).equals(written),
+                    "the resumed write must happen exactly once");
+        } finally {
+            ChunkSmoothing.neighbourReadiness = previous;
+        }
+        helper.succeed();
+    }
 }

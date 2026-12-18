@@ -271,6 +271,8 @@ public final class ChunkSmoothing {
         // isn't fully populated until phase A finishes), since a column's own transitions must
         // still complete in order, one write-decision at a time.
         final ColumnSweep interiorWork = new ColumnSweep(CHUNK_COLUMNS, this::haloTransitionCount);
+        // (col, transition index) pairs deferred for an unready neighbour, for noteBorderDeferral's log only.
+        final java.util.Set<Long> deferredInterior = new java.util.HashSet<>();
 
         ChunkProgress(int[][] natural, List<StructureBounds> structures) {
             this.natural = natural;
@@ -636,6 +638,21 @@ public final class ChunkSmoothing {
         });
     }
 
+    /** Whether one neighbouring chunk is ready for Sable's fast path. */
+    @FunctionalInterface
+    interface NeighbourReadiness {
+        boolean ready(ServerLevel level, int chunkX, int chunkZ);
+    }
+
+    /**
+     * The readiness check {@link #borderNeighboursReady} asks for each chunk in {@link SableReach}.
+     * Always {@link #sableNeighbourReady} in production. {@link CoinstalledGameTests} swaps it for
+     * the duration of one synchronous test call (and restores it in {@code finally}) to hold one
+     * neighbour unavailable and then make it ready, because a GameTest can't otherwise control
+     * when a real neighbour's ticket-level future completes.
+     */
+    static NeighbourReadiness neighbourReadiness = ChunkSmoothing::sableNeighbourReady;
+
     /**
      * @return whether every ADJACENT chunk Sable's own {@code VoxelNeighborhoodState.getState}
      *         would need to resolve for a real write at this chunk's own column {@code (dx, dz)}
@@ -655,7 +672,7 @@ public final class ChunkSmoothing {
         // Sable reads every block within Manhattan distance 2 of a write (each of the 6 neighbours'
         // own neighbours), so columns 1 and 14 and the diagonal chunk at a corner count too.
         for (SableReach.Offset offset : SableReach.chunkOffsets(dx, dz)) {
-            if (!sableNeighbourReady(level, pos.x + offset.x(), pos.z + offset.z())) {
+            if (!neighbourReadiness.ready(level, pos.x + offset.x(), pos.z + offset.z())) {
                 return false;
             }
         }
@@ -916,7 +933,7 @@ public final class ChunkSmoothing {
      * once for this whole call -- is threaded through here too, so every read AND write in this
      * pass goes through it directly, never back through {@code level}.
      */
-    private static boolean stepInteriorColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress,
+    static boolean stepInteriorColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress,
             TickWriteBudget tickBudget) {
         return progress.interiorWork.tryStep((col, transitionIndex) -> {
             int dx = col / 16;
@@ -934,9 +951,32 @@ public final class ChunkSmoothing {
                     around[a][b] = progress.halo[dx + a][dz + b];
                 }
             }
-            return smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex,
-                    own.get(transitionIndex), tickBudget);
+            Transition center = own.get(transitionIndex);
+            ColumnSweep.StepOutcome outcome = smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex,
+                    center, tickBudget);
+            noteBorderDeferral(progress, col, transitionIndex, x, z, center, outcome);
+            return outcome;
         });
+    }
+
+    /**
+     * Debug-level evidence for live runs: logs once when a deep floor/ceiling write is deferred
+     * because a neighbouring chunk isn't ready for Sable, and once when that same transition is
+     * later written. Turn on DEBUG for this package to see the pair in the server log. Logging
+     * only; it never changes the outcome.
+     */
+    private static void noteBorderDeferral(ChunkProgress progress, int col, int transitionIndex, int x, int z,
+            Transition center, ColumnSweep.StepOutcome outcome) {
+        long key = ((long) col << 32) | (transitionIndex & 0xffffffffL);
+        if (outcome == ColumnSweep.StepOutcome.DEFER) {
+            if (progress.deferredInterior.add(key)) {
+                SmoothSlopesMod.LOGGER.debug("Deferred {} write at {} {} {}: neighbouring chunk not ready",
+                        center.ceiling() ? "ceiling" : "floor", x, center.topSolidY(), z);
+            }
+        } else if (outcome == ColumnSweep.StepOutcome.ADVANCE && progress.deferredInterior.remove(key)) {
+            SmoothSlopesMod.LOGGER.debug("Resumed deferred {} write at {} {} {}",
+                    center.ceiling() ? "ceiling" : "floor", x, center.topSolidY(), z);
+        }
     }
 
     /** Clamps a halo offset (-1..16) back into this chunk's own 0..15 range, for the unloaded-neighbour fallback. */
