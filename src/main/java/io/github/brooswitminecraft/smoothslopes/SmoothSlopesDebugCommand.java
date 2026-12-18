@@ -17,6 +17,8 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  *   <li>{@code /smoothslopes debug hold <x> <z>}: hold the chunk containing block x, z.</li>
  *   <li>{@code /smoothslopes debug hold all}: hold every chunk.</li>
  *   <li>{@code /smoothslopes debug release}: end every hold in this dimension, so held writes go through.</li>
+ *   <li>{@code /smoothslopes debug status}: what is held, how many chunks are in each pass, and how
+ *       many underground writes are waiting for a neighbouring chunk, with the lowest listed.</li>
  * </ul>
  *
  * Each command acts only on the dimension it runs in, and holds end when that level unloads,
@@ -25,6 +27,9 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  * deferred and later applied, with the readiness of every chunk it needed.
  */
 final class SmoothSlopesDebugCommand {
+    /** How many waiting transitions {@code status} lists by position. */
+    private static final int STATUS_LIST_LIMIT = 5;
+
     private SmoothSlopesDebugCommand() {
     }
 
@@ -37,7 +42,8 @@ final class SmoothSlopesDebugCommand {
                                 .then(Commands.argument("x", IntegerArgumentType.integer())
                                         .then(Commands.argument("z", IntegerArgumentType.integer())
                                                 .executes(SmoothSlopesDebugCommand::holdChunk))))
-                        .then(Commands.literal("release").executes(SmoothSlopesDebugCommand::release))));
+                        .then(Commands.literal("release").executes(SmoothSlopesDebugCommand::release))
+                        .then(Commands.literal("status").executes(SmoothSlopesDebugCommand::status))));
     }
 
     private static int holdAll(CommandContext<CommandSourceStack> context) {
@@ -65,6 +71,12 @@ final class SmoothSlopesDebugCommand {
         DebugBorderHold.release(level);
         return report(context, "Released the hold on " + was + " in " + level.dimension().location()
                 + "; held underground border writes go through on the next ticks");
+    }
+
+    private static int status(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        return report(context, level.dimension().location() + ": holding " + DebugBorderHold.describe(level) + "; "
+                + ChunkSmoothing.pendingReport(level, STATUS_LIST_LIMIT));
     }
 
     private static int report(CommandContext<CommandSourceStack> context, String message) {

@@ -271,8 +271,9 @@ public final class ChunkSmoothing {
         // isn't fully populated until phase A finishes), since a column's own transitions must
         // still complete in order, one write-decision at a time.
         final ColumnSweep interiorWork = new ColumnSweep(CHUNK_COLUMNS, this::haloTransitionCount);
-        // (col, transition index) pairs held back for an unready neighbour, for noteBorderDeferral's log only.
-        final java.util.Set<Long> deferredInterior = new java.util.HashSet<>();
+        // (col, transition index) -> transitions held back for an unready neighbour, for
+        // noteBorderDeferral's log and the /smoothslopes debug status report only.
+        final Map<Long, PendingTransitions.Pending> deferredInterior = new java.util.HashMap<>();
 
         ChunkProgress(int[][] natural, List<StructureBounds> structures) {
             this.natural = natural;
@@ -294,6 +295,30 @@ public final class ChunkSmoothing {
         boolean done() {
             return surfaceDone() && haloDone() && interiorWork.allDone();
         }
+    }
+
+    /**
+     * For {@code /smoothslopes debug status}: the level's in-progress chunks by pass and every
+     * underground write waiting right now for a neighbouring chunk. Reads only. Runs on the server
+     * thread, like every other access to this progress.
+     */
+    static String pendingReport(ServerLevel level, int limit) {
+        Map<ChunkPos, ChunkProgress> levelProgress = CHUNK_PROGRESS.getOrDefault(level, Map.of());
+        int surface = 0;
+        int halo = 0;
+        int interior = 0;
+        List<PendingTransitions.Pending> pending = new ArrayList<>();
+        for (ChunkProgress progress : levelProgress.values()) {
+            if (!progress.surfaceDone()) {
+                surface++;
+            } else if (!progress.haloDone()) {
+                halo++;
+            } else if (!progress.interiorWork.allDone()) {
+                interior++;
+            }
+            pending.addAll(progress.deferredInterior.values());
+        }
+        return PendingTransitions.report(new PendingTransitions.Phases(surface, halo, interior), pending, limit);
     }
 
     /** Clears a level's in-progress smoothing work, e.g. on level unload. */
@@ -999,7 +1024,7 @@ public final class ChunkSmoothing {
             }
             Transition center = own.get(transitionIndex);
             long key = ((long) col << 32) | (transitionIndex & 0xffffffffL);
-            boolean wasPending = progress.deferredInterior.contains(key);
+            boolean wasPending = progress.deferredInterior.containsKey(key);
             AppliedWrite[] applied = new AppliedWrite[1];
             ColumnSweep.StepOutcome outcome = smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex,
                     center, tickBudget, write -> applied[0] = write);
@@ -1041,7 +1066,8 @@ public final class ChunkSmoothing {
             long key, boolean wasPending, int x, int z, Transition center, ColumnSweep.StepOutcome outcome,
             AppliedWrite applied) {
         if (DeferredWriteEvents.pendingAfter(wasPending, outcome)) {
-            progress.deferredInterior.add(key);
+            progress.deferredInterior.putIfAbsent(key,
+                    new PendingTransitions.Pending(x, center.topSolidY(), z, center.ceiling()));
         } else {
             progress.deferredInterior.remove(key);
         }

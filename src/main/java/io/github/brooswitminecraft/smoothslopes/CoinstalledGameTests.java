@@ -287,6 +287,10 @@ public final class CoinstalledGameTests {
             helper.assertTrue(level.getBlockState(open).isAir(), "nothing may be written while the neighbour isn't ready");
             helper.assertTrue(budget.remaining() == 10, "a deferred write must not spend budget");
             helper.assertTrue(writes.isEmpty(), "no write may run while the neighbour isn't ready");
+            helper.assertTrue(progress.deferredInterior.size() == 1
+                            && progress.deferredInterior.values().iterator().next()
+                                    .equals(new PendingTransitions.Pending(x, floorY, z, false)),
+                    "the status report must see exactly this floor waiting, at its own position");
 
             // A later attempt with the neighbour still unavailable changes nothing.
             helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
@@ -300,6 +304,7 @@ public final class CoinstalledGameTests {
             helper.assertTrue(written.getBlock() instanceof LayeredBlock,
                     "the resumed write must place a real layered block above the floor");
             helper.assertTrue(progress.interiorWork.allDone(), "the floor's lane must complete after its one write");
+            helper.assertTrue(progress.deferredInterior.isEmpty(), "a written floor must no longer be reported as waiting");
             helper.assertTrue(budget.remaining() == 9, "exactly one write must be spent");
             helper.assertTrue(writes.size() == 1, "exactly one write must actually run, not just a cursor advance");
             ChunkSmoothing.AppliedWrite applied = writes.get(0);

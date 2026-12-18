@@ -172,4 +172,7 @@ bump: minor
   lists the readiness of the chunk being smoothed and of every chunk the write needs. Off unless
   used; it only ever adds waits, and the surface pass ignores it. A hold applies only to the
   dimension it was set in and ends when that dimension unloads, so it never carries over to
-  another dimension or to the next world opened after save and quit.
+  another dimension or to the next world opened after save and quit. `/smoothslopes debug status`
+  reports what is held, how many chunks are in each smoothing pass, and how many underground
+  writes are waiting for a neighbouring chunk right now, listing the lowest by position, so a live
+  run can confirm writes are pending before releasing the hold. It works without DEBUG logging.
