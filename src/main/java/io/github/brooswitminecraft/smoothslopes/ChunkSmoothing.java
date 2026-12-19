@@ -130,12 +130,14 @@ public final class ChunkSmoothing {
 
     /**
      * How many steps of this chunk's work -- one surface column written ({@link #stepSurfaceColumn}),
-     * one halo Y examined ({@link #stepHaloColumn}), or one interior transition smoothed
-     * ({@link #stepInteriorColumn}) -- {@link #smooth} does per call. Each unit is one block read,
-     * one block write, or one already-found transition's write decision -- never a whole column --
-     * so this is an actual, real time bound regardless of how tall the dimension is, how
-     * transition-dense a column turns out to be, or how expensive a coinstalled mod's own
-     * block-change hook (e.g. Sable's) makes each individual write.
+     * one halo step ({@link #stepHaloColumn}), or one interior transition smoothed
+     * ({@link #stepInteriorColumn}) -- {@link #smooth} does per call. Each unit is one block write,
+     * one already-found transition's write decision, or one cave-scan step, never a whole column.
+     * A cave-scan step reads one Y, takes a whole uniform section in one go, or reads on down to
+     * the bottom of its own 16-block section while this tick's shared time budget lasts (reads
+     * only; see {@link HaloColumnScan#stepBatched}). So this stays a real time bound regardless
+     * of how tall the dimension is, how transition-dense a column turns out to be, or how
+     * expensive a coinstalled mod's own block-change hook (e.g. Sable's) makes each write.
      */
     private static final int CHUNK_STEP_BUDGET = 256;
 
@@ -479,7 +481,7 @@ public final class ChunkSmoothing {
                     break; // this column's own whole write cost doesn't fit what remains this tick; resume later, column untouched
                 }
             } else if (!progress.haloDone()) {
-                stepHaloColumn(level, pos, progress);
+                stepHaloColumn(level, pos, progress, tickBudget);
             } else {
                 if (!stepInteriorColumn(level, chunk, pos, progress, tickBudget)) {
                     break; // shared budget exhausted or all remaining transitions border-blocked
@@ -854,7 +856,7 @@ public final class ChunkSmoothing {
      * smoothed); that assumption is dropped here too, so every halo column, border or interior,
      * resolves its own chunk fresh, this same race-proof way, every step.
      */
-    private static void stepHaloColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress) {
+    private static void stepHaloColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
         int hx = progress.haloColumn / HALO_SIZE;
         int hz = progress.haloColumn % HALO_SIZE;
         int dx = hx - 1;
@@ -874,9 +876,12 @@ public final class ChunkSmoothing {
         }
 
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos(x, progress.haloScan.y(), z);
-        HaloColumnScan.StepOutcome outcome = HaloColumnScan.step(progress.haloScan, chunk != null,
+        // Reads only, through the same already-resolved chunk reference, batched within one
+        // section and charged to this tick's shared time budget (see HaloColumnScan.stepBatched).
+        HaloColumnScan.StepOutcome outcome = HaloColumnScan.stepBatched(progress.haloScan, chunk != null,
                 yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))),
-                yy -> uniformRun(chunk, yy, progress.sectionVerdicts));
+                yy -> uniformRun(chunk, yy, progress.sectionVerdicts),
+                () -> tickBudget.readTimeRemains(System.nanoTime()));
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
             progress.haloScan = null;

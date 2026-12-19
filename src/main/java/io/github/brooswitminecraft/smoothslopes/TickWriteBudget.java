@@ -79,6 +79,17 @@ final class TickWriteBudget {
         return nowNanos < deadlineNanos || !consumedAnyThisTick;
     }
 
+    /**
+     * @return whether read-only work (the underground pass's cave scan) may read one more block
+     *         at {@code nowNanos}. Reads share this tick's time ceiling with the writes, but unlike
+     *         {@link #timeRemains} there is no "nothing written yet" exception: a cave-scan step
+     *         always reads its first block anyway, so reads past the ceiling fall back to exactly one
+     *         block per step, as before batching.
+     */
+    boolean readTimeRemains(long nowNanos) {
+        return nowNanos < deadlineNanos;
+    }
+
     /** Charges {@code cost} writes against what remains. Callers must only call this after {@link #canAfford} confirmed it fits. */
     void consume(int cost) {
         remaining -= cost;
