@@ -310,4 +310,30 @@ class ConversionLatencyTest {
         assertEquals("3", v.get("visits_per_chunk_p50"));
         assertEquals("-64", v.get("world_min_y"));
     }
+
+    @Test
+    void deepOutcomesAreCountedWithTheirFirstPositions() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.deepTransitionFound(10, -120, 20);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.WAITING_ON_NEIGHBOUR, 10, -120, 20);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.WAITING_ON_NEIGHBOUR, 10, -120, 20);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.WRITTEN, 10, -120, 20);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.NOT_LAYERABLE, 11, -200, 20);
+
+        Map<String, String> v = latency.values(MS);
+        assertEquals("2", v.get("deep_waiting_on_neighbour"));
+        assertEquals("1", v.get("deep_written"));
+        assertEquals("1", v.get("deep_not_layerable"));
+        assertEquals("0", v.get("deep_write_did_not_stick"));
+        assertEquals("10,-120,20", v.get("deep_transition_examples"));
+        assertEquals("10,-120,20", v.get("deep_write_examples"));
+    }
+
+    @Test
+    void noDeepTransitionsReadsAsNone() {
+        Map<String, String> v = new ConversionLatency(0).values(MS);
+        assertEquals("none", v.get("deep_transition_examples"));
+        assertEquals("none", v.get("deep_write_examples"));
+        assertEquals("0", v.get("deep_written"));
+    }
 }

@@ -1260,6 +1260,7 @@ public final class ChunkSmoothing {
         for (Transition transition : found) {
             if (transition.topSolidY() < ConversionLatency.DEEP_Y) {
                 deep++;
+                latency.deepTransitionFound(pos.getMinBlockX() + hx - 1, transition.topSolidY(), pos.getMinBlockZ() + hz - 1);
             }
         }
         latency.ownColumnScanned(pos.toLong(), found.size(), deep);
@@ -1474,6 +1475,7 @@ public final class ChunkSmoothing {
         int minY = level.getMinBuildHeight();
         int maxY = level.getMaxBuildHeight();
         if (!SmoothColumnRules.canInspectTop(center.topSolidY(), ceiling, minY, maxY)) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.CANNOT_INSPECT);
             return ColumnSweep.StepOutcome.ADVANCE;
         }
         int centerOriented = CaveTransitionMath.orient(center.topSolidY(), ceiling) + 1;
@@ -1502,13 +1504,18 @@ public final class ChunkSmoothing {
         Anchor anchor = ceiling ? Anchor.CEILING : Anchor.FLOOR;
 
         if (plan.outcome() == SmoothColumnRules.Outcome.BLOCKED || plan.outcome() == SmoothColumnRules.Outcome.UNCHANGED) {
+            noteDeep(level, center, x, z, layered == null ? ConversionLatency.DeepOutcome.NOT_LAYERABLE
+                    : plan.outcome() == SmoothColumnRules.Outcome.BLOCKED ? ConversionLatency.DeepOutcome.BLOCKED
+                    : ConversionLatency.DeepOutcome.UNCHANGED);
             return ColumnSweep.StepOutcome.ADVANCE;
         }
         if (SmoothColumnRules.layerBlocked(plan.outcome(), top.getY(), openSide.getY(), minY, maxY,
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.FLUID_OR_RANGE);
             return ColumnSweep.StepOutcome.ADVANCE;
         }
         if (!interiorNeighboursReady(level, pos, dx, dz)) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.WAITING_ON_NEIGHBOUR);
             return ColumnSweep.StepOutcome.DEFER;
         }
 
@@ -1520,11 +1527,29 @@ public final class ChunkSmoothing {
         BlockState requested = plan.outcome() == SmoothColumnRules.Outcome.DROP_TO_EMPTY
                 ? Blocks.AIR.defaultBlockState()
                 : partial(layered, plan.layers(), anchor);
-        return tickBudget.tryInteriorWrite(System.nanoTime(), () -> {
+        ColumnSweep.StepOutcome outcome = tickBudget.tryInteriorWrite(System.nanoTime(), () -> {
             BlockState before = chunk.getBlockState(destination);
             setViaChunk(level, chunk, destination, requested);
-            onWrite.accept(new AppliedWrite(destination, before, requested, chunk.getBlockState(destination)));
+            BlockState after = chunk.getBlockState(destination);
+            noteDeep(level, center, x, z, after == requested
+                    ? ConversionLatency.DeepOutcome.WRITTEN : ConversionLatency.DeepOutcome.WRITE_DID_NOT_STICK);
+            onWrite.accept(new AppliedWrite(destination, before, requested, after));
         });
+        if (outcome == ColumnSweep.StepOutcome.ABORT) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.WAITING_ON_BUDGET);
+        }
+        return outcome;
+    }
+
+    /** For {@code /smoothslopes debug latency}: what became of a natural transition below Y=-64. Counts only. */
+    private static void noteDeep(ServerLevel level, Transition center, int x, int z, ConversionLatency.DeepOutcome outcome) {
+        if (center.topSolidY() >= ConversionLatency.DEEP_Y) {
+            return;
+        }
+        ConversionLatency latency = LATENCY.get(level);
+        if (latency != null) {
+            latency.deepOutcome(outcome, x, center.topSolidY(), z);
+        }
     }
 
     private static BlockState partial(LayeredBlock layered, int layers, Anchor anchor) {

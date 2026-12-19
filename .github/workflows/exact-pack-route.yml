@@ -18,7 +18,7 @@ permissions:
 jobs:
   exact-pack-route:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +33,7 @@ jobs:
           set -o pipefail
           ./gradlew jar downloadFreeTerraForged runFtfPresetData --no-daemon 2>&1 | tee exact-build.log
           test -f build/ftf-preset-data/freeterraforged_default_preset/pack.mcmeta
+          test -f build/ftf-preset-data/freeterraforged_deep_preset/pack.mcmeta
 
       - name: Install the exact NeoForge server
         run: |
@@ -55,6 +56,13 @@ jobs:
       - name: Run the fixed route, smoothing on vs off
         run: python3 tools/exact-pack-route/exact_pack_route.py exact-server build/ftf-preset-data/freeterraforged_default_preset
 
+      # The same route in a FreeTerraForged world whose floor is Y=-256 (the default preset with
+      # worldDepth 256), to count natural coverage below Y=-64. Fails if the world floor is not
+      # -256 or the route has no natural, eligible floor or ceiling below -64.
+      - name: Run the fixed route in a deep world (floor Y=-256), smoothing on vs off
+        if: success() || failure()
+        run: python3 tools/exact-pack-route/exact_pack_route.py exact-server build/ftf-preset-data/freeterraforged_deep_preset --prefix deep --expect-min-y -256
+
       - name: Preserve route evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -64,7 +72,9 @@ jobs:
             pack-manifest.json
             exact-route-*.log
             exact-route-comparison.json
+            exact-route-deep-comparison.json
             ftf-route-exact-*.json
+            ftf-route-deep-*.json
             exact-installer.log
             exact-server/logs/latest.log
           if-no-files-found: warn
