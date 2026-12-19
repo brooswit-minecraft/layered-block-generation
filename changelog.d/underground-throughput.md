@@ -1,7 +1,7 @@
 bump: patch
 
 ### Fixed
-- Fresh terrain gets its underground and overhang layers much sooner: the cave scan now passes a
+- Fresh terrain gets its underground and overhang layers sooner: the cave scan now passes a
   chunk section that is all solid rock (or all open) in one step instead of one block at a time,
   and finds exactly the same floors and ceilings as before. Same per-tick limits.
 - Chunks that reference a structure starting in a not-yet-finished neighbour chunk no longer wait

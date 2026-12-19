@@ -9,7 +9,7 @@ on:
   pull_request:
   # Measurement-only branch (diagnostics + the underground fix, never opened as a PR).
   push:
-    branches: [measure-underground-fix]
+    branches: [measure-underground-fix, measure-batch-reads]
   workflow_dispatch:
 
 permissions:
