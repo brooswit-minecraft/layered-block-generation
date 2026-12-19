@@ -1,0 +1,35 @@
+# Throwaway branch only: prints FreeTerraForged 1.0.0's preset API and the default preset's
+# generated world height, to build a deeper-world fixture. Never merged.
+name: inspect-ftf
+on:
+  push:
+    branches: [inspect-ftf-api]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Download FTF and generate the default preset datapack
+        run: ./gradlew downloadFreeTerraForged runFtfPresetData --no-daemon -q 2>&1 | tail -20
+      - name: Preset API
+        run: |
+          J=$(ls build/freeterraforged/*.jar)
+          unzip -l "$J" | grep -E "data/worldgen/preset/settings/|data/worldgen/preset/Preset" | awk '{print $4}'
+          for c in $(unzip -l "$J" | awk '{print $4}' | grep -E "data/worldgen/preset/settings/(WorldSettings|Presets)[^/]*\.class$|data/worldgen/preset/settings/Preset\.class$|data/worldgen/preset/Preset[^/]*\.class$"); do
+            n=${c%.class}; echo "=== $n"; javap -p -cp "$J" "${n//\//.}" | head -80
+          done
+      - name: Generated datapack height settings
+        run: |
+          D=build/ftf-preset-data/freeterraforged_default_preset
+          find $D -type f | sed "s#$D/##" | sort | head -80
+          for f in $(find $D -path '*dimension_type*' -name '*.json'; find $D -path '*noise_settings*' -name '*.json'); do
+            echo "=== $f"; python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print({k:d[k] for k in d if k in ('min_y','height','logical_height','sea_level')}); print({k:v for k,v in d.get('noise',{}).items()})" "$f"
+          done
