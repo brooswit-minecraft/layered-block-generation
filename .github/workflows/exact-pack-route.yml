@@ -70,6 +70,7 @@ jobs:
             exact-route-*.log
             exact-route-comparison.json
             exact-route-deep-comparison.json
+            exact-route-deep-control.json
             ftf-route-exact-*.json
             ftf-route-deep-*.json
             exact-installer.log

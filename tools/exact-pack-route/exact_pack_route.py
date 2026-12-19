@@ -12,6 +12,7 @@ gives no figures, or the smoothing switch visibly did nothing.
 Usage: exact_pack_route.py <server-dir> <ftf-datapack-dir>
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -75,6 +76,49 @@ def dimension_min_y(datapack_dir):
 DEEP_CONTROL = (4378, -225, 71)
 
 
+def read_block(rcon_port, pos, deadline_s=120):
+    """Loads the position's chunk with the vanilla forceload command (test scaffolding, not the
+    mod) and reads its exact block state with the mod's non-loading debug read."""
+    x, y, z = pos
+    ftf.rcon('127.0.0.1', rcon_port, ftf.RCON_PASSWORD, f"forceload add {x} {z}")
+    end = time.monotonic() + deadline_s
+    try:
+        while time.monotonic() < end:
+            reply = ftf.rcon('127.0.0.1', rcon_port, ftf.RCON_PASSWORD,
+                             f"smoothslopes debug latency block {x} {y} {z}")[0]
+            match = re.search(r"state=(\S+)", reply)
+            if match and match.group(1) != "not_loaded":
+                return match.group(1)
+            time.sleep(1)
+    finally:
+        ftf.rcon('127.0.0.1', rcon_port, ftf.RCON_PASSWORD, f"forceload remove {x} {z}")
+    raise RuntimeError(f"control block {x},{y},{z} never loaded for a read")
+
+
+def region_file(server_dir, level_name, pos):
+    x, _, z = pos
+    return server_dir / level_name / 'region' / f"r.{(x >> 4) >> 5}.{(z >> 4) >> 5}.mca"
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else "missing"
+
+
+def verify_control_persistence(controls):
+    """The control block must read the same before and after a clean restart in both arms, and
+    the smoothing arm's block must differ from the no-smoothing arm's natural block."""
+    on = next(c for c in controls if c["smoothing"])
+    off = next(c for c in controls if not c["smoothing"])
+    for c in (on, off):
+        if c["before"] != c["after"]:
+            raise RuntimeError(f"control[{c['label']}] changed across the restart: {c['before']} -> {c['after']}")
+    if on["before"] == off["before"]:
+        raise RuntimeError(f"control block is the same with and without smoothing ({on['before']}); "
+                           "the smoothing write did not persist or never happened")
+    print(f"control persisted: {on['pos']} reads {on['before']} with smoothing and {off['before']} without, "
+          "unchanged across a clean restart in both", flush=True)
+
+
 def verify_deep_route(on, expect_min_y):
     """The deep fixture counts only if the world really reached the floor and the route found a
     natural floor or ceiling below Y=-64. The positive control must be written whenever its chunk
@@ -122,6 +166,7 @@ def main():
     base = 25582 if args.prefix == "exact" else 25682
     runs = [(f"{args.prefix}-enabled", base, base + 10, True), (f"{args.prefix}-disabled", base + 1, base + 11, False)]
     routes = {}
+    controls = []
     for label, port, rcon_port, smoothing in runs:
         level_name = f"exact-route-{label}"
         if (server_dir / level_name).exists():
@@ -134,8 +179,31 @@ def main():
             report_loaded_mods(label, server_dir, Path(log_path).read_text(errors='replace'))
             watch = DEEP_CONTROL if args.expect_min_y is not None and args.expect_min_y < -64 else None
             routes[label] = ftf.route_probe(rcon_port, label, smoothing, log_path=log_path, watch=watch)
+            if watch is not None:
+                before = read_block(rcon_port, watch)
+                ftf.rcon('127.0.0.1', rcon_port, ftf.RCON_PASSWORD, "save-all flush")
         finally:
             ftf.stop_server(process, log, rcon_port)
+        if watch is not None:
+            # Same saved world, clean restart. Smoothing is off for the restart in both arms, so the
+            # second read shows only what was saved, never a fresh write after loading.
+            region = region_file(server_dir, level_name, watch)
+            sha_before = sha256(region)
+            ftf.write_server_properties(server_dir, port, rcon_port, level_name, False)
+            restart_log = workdir / f'exact-route-{label}-restart-server.log'
+            process, log = run_pack_server(server_dir, restart_log)
+            try:
+                after = read_block(rcon_port, watch)
+            finally:
+                ftf.stop_server(process, log, rcon_port)
+            control = {"label": label, "smoothing": smoothing, "pos": ",".join(map(str, watch)),
+                       "before": before, "after": after, "region": region.name,
+                       "region_sha256_before_restart": sha_before, "region_sha256_after_restart": sha256(region),
+                       "restart_smoothing": False}
+            controls.append(control)
+            print(f"control[{label}] {control['pos']} before={before} after={after} region={region.name} "
+                  f"sha256 before={sha_before} after={control['region_sha256_after_restart']} "
+                  f"(region file stays on the runner, not uploaded)", flush=True)
 
     on, off = routes[f"{args.prefix}-enabled"], routes[f"{args.prefix}-disabled"]
     output = 'exact-route-comparison.json' if args.prefix == "exact" else f'exact-route-{args.prefix}-comparison.json'
@@ -144,8 +212,15 @@ def main():
         raise RuntimeError("smoothing on finished no route chunk at all; see the figures above")
     if int(off["final"].get("done", "0")) != 0 or int(off["final"].get("skipped", "0")) == 0:
         raise RuntimeError("smoothing off did not skip the route chunks; the switch did not take effect")
+    if controls:
+        Path(f'exact-route-{args.prefix}-control.json').write_text(json.dumps(controls, indent=2))
     if args.expect_min_y is not None and args.expect_min_y < -64:
         verify_deep_route(on, args.expect_min_y)
+        if on["final"].get("watch_chunk") == "done":
+            verify_control_persistence(controls)
+        else:
+            print("control persistence not checked: the control's chunk did not finish by the cutoff in the "
+                  "smoothing arm", flush=True)
 
 
 if __name__ == '__main__':

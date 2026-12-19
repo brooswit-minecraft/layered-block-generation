@@ -60,6 +60,9 @@ final class SmoothSlopesDebugCommand {
                                 .then(Commands.literal("raw").executes(SmoothSlopesDebugCommand::latencyRaw))
                                 .then(Commands.literal("reset").executes(SmoothSlopesDebugCommand::latencyReset))
                                 .then(Commands.literal("chunks").executes(SmoothSlopesDebugCommand::latencyChunks))
+                                .then(Commands.literal("block")
+                                        .then(Commands.argument("pos", BlockPosArgument.blockPos())
+                                                .executes(SmoothSlopesDebugCommand::latencyBlock)))
                                 .then(Commands.literal("watch")
                                         .then(Commands.argument("pos", BlockPosArgument.blockPos())
                                                 .executes(SmoothSlopesDebugCommand::latencyWatch)))
@@ -147,6 +150,18 @@ final class SmoothSlopesDebugCommand {
         SmoothSlopesMod.LOGGER.info("smoothslopes chunk-times end");
         context.getSource().sendSuccess(() -> Component.literal("Logged " + lines.size() + " chunk times"), false);
         return 1;
+    }
+
+    /**
+     * Reports the exact block state at a position if its chunk is already loaded, and
+     * {@code not_loaded} otherwise; it never loads a chunk itself. The route harness uses it to read
+     * the deep positive control before and after a clean restart on the same saved world.
+     */
+    private static int latencyBlock(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        BlockPos pos = BlockPosArgument.getBlockPos(context, "pos");
+        String state = level.isLoaded(pos) ? level.getBlockState(pos).toString().replace(' ', '_') : "not_loaded";
+        return report(context, "block " + pos.getX() + "," + pos.getY() + "," + pos.getZ() + " state=" + state);
     }
 
     private static int latencyWatch(CommandContext<CommandSourceStack> context) {
