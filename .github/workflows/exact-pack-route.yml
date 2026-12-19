@@ -7,6 +7,9 @@ name: exact-pack-route
 
 on:
   pull_request:
+  # Measurement-only branch (diagnostics + the underground fix, never opened as a PR).
+  push:
+    branches: [measure-underground-fix]
   workflow_dispatch:
 
 permissions:

@@ -2,6 +2,7 @@ package io.github.brooswitminecraft.smoothslopes;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 
 import io.github.brooswitminecraft.smoothslopes.UndergroundTransitionScan.StepResult;
@@ -27,6 +28,13 @@ final class HaloColumnScan {
 
     /** The result of one {@link #step}: either {@code next} (not finished) or {@code finished} (the column's final transition list) is set, never both. */
     record StepOutcome(State next, List<Transition> finished) {}
+
+    /**
+     * Ys {@code y, y - 1, ..., y - length + 1} are all known to share one solidity, {@code solid}:
+     * for example every Y of a chunk section whose palette holds only solid ground, or only
+     * non-solid states. {@code length >= 1}.
+     */
+    record Run(int length, boolean solid) {}
 
     private HaloColumnScan() {}
 
@@ -60,5 +68,32 @@ final class HaloColumnScan {
             accumulated.add(result.transition());
         }
         return new StepOutcome(new State(state.y() - 1, state.minY(), result.solid(), accumulated), null);
+    }
+
+    /**
+     * Same as {@link #step(State, boolean, IntPredicate)}, but when {@code runAt} reports a uniform
+     * {@link Run} starting at {@code state.y()} the whole run is consumed in this one call: only its
+     * first Y can differ from the carried solidity, so only it can hold a transition, and every
+     * later Y in the run would be examined with no result. The transitions found are exactly the
+     * ones the Y-by-Y scan finds. A run is never followed past {@code minY}. {@code runAt} may
+     * return {@code null} (nothing known, for example a section with both solid and open states),
+     * and then this examines just the one Y. Like the plain step, nothing is read -- neither
+     * {@code runAt} nor {@code solidAt} -- unless {@code stillLoaded} is true.
+     */
+    static StepOutcome step(State state, boolean stillLoaded, IntPredicate solidAt, IntFunction<Run> runAt) {
+        if (!stillLoaded || state.y() < state.minY()) {
+            return step(state, stillLoaded, solidAt);
+        }
+        Run run = runAt.apply(state.y());
+        if (run == null || run.length() <= 1) {
+            return step(state, true, solidAt);
+        }
+        int length = Math.min(run.length(), state.y() - state.minY() + 1);
+        StepResult result = UndergroundTransitionScan.step(state.y(), state.prevSolid(), y -> run.solid());
+        List<Transition> accumulated = state.accumulated();
+        if (result.transition() != null) {
+            accumulated.add(result.transition());
+        }
+        return new StepOutcome(new State(state.y() - length, state.minY(), run.solid(), accumulated), null);
     }
 }
