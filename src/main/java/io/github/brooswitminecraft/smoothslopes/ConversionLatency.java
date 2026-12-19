@@ -62,6 +62,17 @@ final class ConversionLatency {
     /** Writes and found cave transitions below this Y count as deep coverage. */
     static final int DEEP_Y = -64;
 
+    /**
+     * What the interior pass did with a natural transition below {@link #DEEP_Y}. Counts are
+     * events: a transition waiting on a neighbour or on the tick budget is counted on each visit.
+     */
+    enum DeepOutcome {
+        CANNOT_INSPECT, NOT_LAYERABLE, BLOCKED, UNCHANGED, FLUID_OR_RANGE, WAITING_ON_NEIGHBOUR,
+        WAITING_ON_BUDGET, WRITTEN, WRITE_DID_NOT_STICK
+    }
+
+    private static final int DEEP_EXAMPLE_LIMIT = 5;
+
     private static final class InFlight {
         final long queuedNanos;
         long fullNanos = -1;
@@ -173,6 +184,9 @@ final class ConversionLatency {
     private final Set<Long> chunksWithDeepWrites = new HashSet<>();
     private long transitionsFound;
     private long deepTransitionsFound;
+    private final java.util.EnumMap<DeepOutcome, Long> deepOutcomes = new java.util.EnumMap<>(DeepOutcome.class);
+    private final List<String> deepTransitionExamples = new ArrayList<>();
+    private final List<String> deepWriteExamples = new ArrayList<>();
     private final Set<Long> chunksWithDeepTransitions = new HashSet<>();
     private long unresolvedNoHolder;
     private long unresolvedStartsReadable;
@@ -254,6 +268,21 @@ final class ConversionLatency {
         deepTransitionsFound += deep;
         if (deep > 0 && chunksWithDeepTransitions.size() < IN_FLIGHT_LIMIT) {
             chunksWithDeepTransitions.add(chunk);
+        }
+    }
+
+    /** A natural transition below {@link #DEEP_Y} was found at this position (first few kept as examples). */
+    void deepTransitionFound(int x, int y, int z) {
+        if (deepTransitionExamples.size() < DEEP_EXAMPLE_LIMIT) {
+            deepTransitionExamples.add(x + "," + y + "," + z);
+        }
+    }
+
+    /** The interior pass's outcome for a natural transition below {@link #DEEP_Y}. */
+    void deepOutcome(DeepOutcome outcome, int x, int y, int z) {
+        deepOutcomes.merge(outcome, 1L, Long::sum);
+        if (outcome == DeepOutcome.WRITTEN && deepWriteExamples.size() < DEEP_EXAMPLE_LIMIT) {
+            deepWriteExamples.add(x + "," + y + "," + z);
         }
     }
 
@@ -469,6 +498,11 @@ final class ConversionLatency {
         out.put("deep_writes", Long.toString(deepWrites));
         out.put("chunks_with_deep_writes", Integer.toString(chunksWithDeepWrites.size()));
         out.put("min_write_y", writes == 0 ? "none" : Integer.toString(minWriteY));
+        for (DeepOutcome outcome : DeepOutcome.values()) {
+            out.put("deep_" + outcome.name().toLowerCase(java.util.Locale.ROOT), Long.toString(deepOutcomes.getOrDefault(outcome, 0L)));
+        }
+        out.put("deep_transition_examples", deepTransitionExamples.isEmpty() ? "none" : String.join(";", deepTransitionExamples));
+        out.put("deep_write_examples", deepWriteExamples.isEmpty() ? "none" : String.join(";", deepWriteExamples));
         out.put("findings", String.join(",", findings()));
         return out;
     }

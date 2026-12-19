@@ -11,6 +11,7 @@ gives no figures, or the smoothing switch visibly did nothing.
 
 Usage: exact_pack_route.py <server-dir> <ftf-datapack-dir>
 """
+import argparse
 import importlib.util
 import json
 import re
@@ -64,12 +65,47 @@ def report_loaded_mods(label, server_dir, text):
               flush=True)
 
 
+def dimension_min_y(datapack_dir):
+    path = datapack_dir / 'data' / 'minecraft' / 'dimension_type' / 'overworld.json'
+    return json.loads(path.read_text())['min_y']
+
+
+def verify_deep_route(on, expect_min_y):
+    """The deep fixture counts only if the world really reached the floor and the route found a
+    natural floor or ceiling below Y=-64 that smoothing judged eligible (it got as far as waiting on
+    a neighbour or the tick budget, or a write). Otherwise the fixture is not verified."""
+    final = on["final"]
+    if final.get("world_min_y") != str(expect_min_y):
+        raise RuntimeError(f"deep route: world_min_y {final.get('world_min_y')} is not {expect_min_y}")
+    if int(final.get("deep_transitions_found", "0")) == 0:
+        raise RuntimeError("deep route: no natural floor or ceiling below Y=-64 on the route; fixture not verified")
+    eligible = sum(int(final.get(k, "0")) for k in (
+        "deep_written", "deep_write_did_not_stick", "deep_waiting_on_neighbour", "deep_waiting_on_budget"))
+    print(f"deep route verified: world floor {expect_min_y}, {final.get('deep_transitions_found')} natural "
+          f"transitions below Y=-64 (e.g. {final.get('deep_transition_examples')}), {eligible} eligible events, "
+          f"{final.get('deep_written')} natural deep writes that stuck (e.g. {final.get('deep_write_examples')})",
+          flush=True)
+    if eligible == 0:
+        raise RuntimeError("deep route: no deep transition was eligible for smoothing; fixture not verified")
+
+
 def main():
-    server_dir = Path(sys.argv[1]).resolve()
-    datapack_dir = Path(sys.argv[2]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("server_dir")
+    parser.add_argument("datapack_dir")
+    parser.add_argument("--prefix", default="exact")
+    parser.add_argument("--expect-min-y", type=int, default=None)
+    args = parser.parse_args()
+    server_dir = Path(args.server_dir).resolve()
+    datapack_dir = Path(args.datapack_dir).resolve()
+    min_y = dimension_min_y(datapack_dir)
+    print(f"{args.prefix}: preset datapack {datapack_dir.name}, overworld min_y {min_y}", flush=True)
+    if args.expect_min_y is not None and min_y != args.expect_min_y:
+        raise RuntimeError(f"preset datapack min_y is {min_y}, expected {args.expect_min_y}")
     workdir = Path.cwd()
     (server_dir / 'user_jvm_args.txt').write_text('-Xmx6G\n')
-    runs = [("exact-enabled", 25582, 25592, True), ("exact-disabled", 25583, 25593, False)]
+    base = 25582 if args.prefix == "exact" else 25682
+    runs = [(f"{args.prefix}-enabled", base, base + 10, True), (f"{args.prefix}-disabled", base + 1, base + 11, False)]
     routes = {}
     for label, port, rcon_port, smoothing in runs:
         level_name = f"exact-route-{label}"
@@ -85,12 +121,15 @@ def main():
         finally:
             ftf.stop_server(process, log, rcon_port)
 
-    on, off = routes["exact-enabled"], routes["exact-disabled"]
-    ftf.route_comparison(on, off, output='exact-route-comparison.json')
+    on, off = routes[f"{args.prefix}-enabled"], routes[f"{args.prefix}-disabled"]
+    output = 'exact-route-comparison.json' if args.prefix == "exact" else f'exact-route-{args.prefix}-comparison.json'
+    ftf.route_comparison(on, off, output=output)
     if int(on["final"].get("done", "0")) == 0:
         raise RuntimeError("smoothing on finished no route chunk at all; see the figures above")
     if int(off["final"].get("done", "0")) != 0 or int(off["final"].get("skipped", "0")) == 0:
         raise RuntimeError("smoothing off did not skip the route chunks; the switch did not take effect")
+    if args.expect_min_y is not None and args.expect_min_y < -64:
+        verify_deep_route(on, args.expect_min_y)
 
 
 if __name__ == '__main__':
