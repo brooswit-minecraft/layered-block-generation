@@ -1,0 +1,435 @@
+package io.github.brooswitminecraft.smoothslopes;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Measures where fresh-chunk layer conversion time goes, for {@code /smoothslopes debug latency}.
+ * One instance per level. Pure (no Minecraft types, every time passed in), so it is unit-tested
+ * without a server. Never changes what smoothing does; it only counts.
+ *
+ * <p>It separates four things a player sees as the same "layers show up late":
+ * <ul>
+ *   <li><b>Chunk generation</b>: how fast new chunks arrive at all ({@link #queued}), and how long a
+ *       queued chunk waits before smoothing can start ({@link #notStarted} says why: its own chunk
+ *       not FULL yet, or a referenced structure's chunk not loaded).</li>
+ *   <li><b>Queue backlog</b>: queue depth, the oldest chunk still waiting, how many ticks the shared
+ *       per-tick write budget ran out, and how many writes each chunk needed.</li>
+ *   <li><b>Synchronous loads</b>: chunk loads that fired on the server thread while one of our own
+ *       block writes was running ({@link #loadDuringWrite}) and writes slower than
+ *       {@link #SLOW_WRITE_NANOS}. A coinstalled mod that forces a load from its block-change hook
+ *       (Sable) shows up here.</li>
+ *   <li><b>Conversion time</b>: per chunk, the surface pass and the rest (cave scan and underground
+ *       pass), and our own handler's time each tick against the whole tick's time, so a slow
+ *       server caused by something else is not blamed on smoothing.</li>
+ * </ul>
+ *
+ * <p>Memory is bounded: finished-chunk and per-tick samples keep only the newest
+ * {@link #SAMPLE_LIMIT} / {@link #TICK_SAMPLE_LIMIT}, and at most {@link #IN_FLIGHT_LIMIT} chunks are
+ * tracked at once (more are counted as untracked).
+ */
+final class ConversionLatency {
+    static final int SAMPLE_LIMIT = 4096;
+    /** One minute of ticks at 20 per second. */
+    static final int TICK_SAMPLE_LIMIT = 1200;
+    static final int IN_FLIGHT_LIMIT = 65_536;
+    /** A single block write slower than this almost certainly waited on something (a chunk load). */
+    static final long SLOW_WRITE_NANOS = 5_000_000L;
+    /** A normal tick: 20 per second. */
+    static final long TICK_NANOS = 50_000_000L;
+
+    /** Why a queued chunk could not start smoothing on a visit. */
+    enum NotStarted { OWN_CHUNK_NOT_FULL, STRUCTURE_REFERENCE_NOT_LOADED }
+
+    private static final class InFlight {
+        final long queuedNanos;
+        long fullNanos = -1;
+        long firstWriteNanos = -1;
+        long startedNanos = -1;
+        long surfaceDoneNanos = -1;
+        int writes;
+
+        InFlight(long queuedNanos) {
+            this.queuedNanos = queuedNanos;
+        }
+    }
+
+    /** A ring of the newest samples. */
+    static final class Samples {
+        private final long[] values;
+        private int next;
+        private int size;
+
+        Samples(int limit) {
+            values = new long[limit];
+        }
+
+        void add(long value) {
+            values[next] = value;
+            next = (next + 1) % values.length;
+            size = Math.min(size + 1, values.length);
+        }
+
+        int size() {
+            return size;
+        }
+
+        long sum() {
+            long sum = 0;
+            for (int i = 0; i < size; i++) {
+                sum += values[i];
+            }
+            return sum;
+        }
+
+        /** Nearest-rank percentile, 0 when empty. */
+        long percentile(double p) {
+            if (size == 0) {
+                return 0;
+            }
+            long[] sorted = Arrays.copyOf(values, size);
+            Arrays.sort(sorted);
+            int rank = (int) Math.ceil(p / 100.0 * size);
+            return sorted[Math.max(0, Math.min(size - 1, rank - 1))];
+        }
+    }
+
+    private final long sinceNanos;
+    private final Map<Long, InFlight> inFlight = new HashMap<>();
+
+    private final Samples waitToStart = new Samples(SAMPLE_LIMIT);
+    private final Samples surface = new Samples(SAMPLE_LIMIT);
+    private final Samples underground = new Samples(SAMPLE_LIMIT);
+    private final Samples total = new Samples(SAMPLE_LIMIT);
+    private final Samples writesPerChunk = new Samples(SAMPLE_LIMIT);
+    private final Samples queuedToFull = new Samples(SAMPLE_LIMIT);
+    private final Samples fullToFirstLayer = new Samples(SAMPLE_LIMIT);
+    private final Samples fullToStable = new Samples(SAMPLE_LIMIT);
+
+    private final Samples tickGap = new Samples(TICK_SAMPLE_LIMIT);
+    private final Samples handler = new Samples(TICK_SAMPLE_LIMIT);
+
+    private long queuedCount;
+    private long startedCount;
+    private long finishedCount;
+    private long skippedCount;
+    private long untrackedCount;
+    private long firstQueuedNanos = -1;
+    private long lastQueuedNanos = -1;
+    private long ownNotFullRetries;
+    private long structureRetries;
+
+    private long ticks;
+    private long ticksWithWork;
+    private long ticksBudgetSpent;
+    private long lastTickStartNanos = -1;
+    private int queueNow;
+    private int parkedNow;
+    private int maxQueue;
+
+    private long writes;
+    private long writeNanos;
+    private long maxWriteNanos;
+    private long slowWrites;
+    private long loadsDuringWrites;
+
+    ConversionLatency(long nowNanos) {
+        this.sinceNanos = nowNanos;
+    }
+
+    /** A freshly generated chunk was queued for smoothing. */
+    void queued(long chunk, long nowNanos) {
+        queuedCount++;
+        if (firstQueuedNanos < 0) {
+            firstQueuedNanos = nowNanos;
+        }
+        lastQueuedNanos = nowNanos;
+        if (inFlight.containsKey(chunk)) {
+            return;
+        }
+        if (inFlight.size() >= IN_FLIGHT_LIMIT) {
+            untrackedCount++;
+            return;
+        }
+        inFlight.put(chunk, new InFlight(nowNanos));
+    }
+
+    /**
+     * A visit found the chunk's own chunk generation-FULL (idempotent: the first time counts). The
+     * route timings start here, so time spent generating is kept apart from time spent converting.
+     */
+    void fullSeen(long chunk, long nowNanos) {
+        InFlight entry = inFlight.get(chunk);
+        if (entry != null && entry.fullNanos < 0) {
+            entry.fullNanos = nowNanos;
+        }
+    }
+
+    /** A visit found the chunk not ready to start. */
+    void notStarted(long chunk, NotStarted reason) {
+        if (reason == NotStarted.OWN_CHUNK_NOT_FULL) {
+            ownNotFullRetries++;
+        } else {
+            structureRetries++;
+        }
+    }
+
+    /** Smoothing started: heights and structures were read and the surface pass can begin. */
+    void started(long chunk, long nowNanos) {
+        InFlight entry = inFlight.get(chunk);
+        if (entry == null || entry.startedNanos >= 0) {
+            return;
+        }
+        entry.startedNanos = nowNanos;
+        startedCount++;
+    }
+
+    /** The surface pass finished (idempotent). */
+    void surfaceDone(long chunk, long nowNanos) {
+        InFlight entry = inFlight.get(chunk);
+        if (entry != null && entry.startedNanos >= 0 && entry.surfaceDoneNanos < 0) {
+            entry.surfaceDoneNanos = nowNanos;
+        }
+    }
+
+    /** Smoothing finished for this chunk, or was skipped because it is turned off. */
+    void done(long chunk, long nowNanos) {
+        InFlight entry = inFlight.remove(chunk);
+        if (entry == null) {
+            return;
+        }
+        if (entry.startedNanos < 0) {
+            skippedCount++;
+            return;
+        }
+        long surfaceEnd = entry.surfaceDoneNanos >= 0 ? entry.surfaceDoneNanos : nowNanos;
+        finishedCount++;
+        waitToStart.add(entry.startedNanos - entry.queuedNanos);
+        surface.add(surfaceEnd - entry.startedNanos);
+        underground.add(nowNanos - surfaceEnd);
+        total.add(nowNanos - entry.queuedNanos);
+        writesPerChunk.add(entry.writes);
+        long full = entry.fullNanos >= 0 ? entry.fullNanos : entry.startedNanos;
+        queuedToFull.add(full - entry.queuedNanos);
+        fullToStable.add(nowNanos - full);
+        if (entry.firstWriteNanos >= 0) {
+            fullToFirstLayer.add(entry.firstWriteNanos - full);
+        }
+    }
+
+    /** One of our block writes in {@code chunk}, finished at {@code endNanos}, took {@code nanos}. */
+    void write(long chunk, long endNanos, long nanos) {
+        writes++;
+        writeNanos += nanos;
+        maxWriteNanos = Math.max(maxWriteNanos, nanos);
+        if (nanos >= SLOW_WRITE_NANOS) {
+            slowWrites++;
+        }
+        InFlight entry = inFlight.get(chunk);
+        if (entry != null) {
+            entry.writes++;
+            if (entry.firstWriteNanos < 0) {
+                entry.firstWriteNanos = endNanos;
+            }
+        }
+    }
+
+    /** A chunk load fired on the server thread while one of our writes was running. */
+    void loadDuringWrite() {
+        loadsDuringWrites++;
+    }
+
+    /** Start of this level's smoothing handler for a tick. Records the time since the previous one. */
+    void tickStarted(long nowNanos) {
+        if (lastTickStartNanos >= 0) {
+            tickGap.add(nowNanos - lastTickStartNanos);
+        }
+        lastTickStartNanos = nowNanos;
+    }
+
+    /**
+     * End of the handler for a tick.
+     *
+     * @param hadWork     the active queue was not empty when the tick began
+     * @param budgetSpent the shared write budget ran out (count or time) this tick
+     */
+    void tickEnded(long startNanos, long endNanos, int queueDepth, int parked, boolean hadWork, boolean budgetSpent) {
+        ticks++;
+        handler.add(endNanos - startNanos);
+        queueNow = queueDepth;
+        parkedNow = parked;
+        maxQueue = Math.max(maxQueue, queueDepth + parked);
+        if (hadWork) {
+            ticksWithWork++;
+            if (budgetSpent) {
+                ticksBudgetSpent++;
+            }
+        }
+    }
+
+    int inFlightCount() {
+        return inFlight.size();
+    }
+
+    /** Every figure, for {@code latency raw} and the CI probe: stable keys, plain numbers. */
+    Map<String, String> values(long nowNanos) {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("window_s", seconds(nowNanos - sinceNanos));
+        out.put("queued", Long.toString(queuedCount));
+        out.put("arrival_per_s", arrivalPerSecond());
+        out.put("started", Long.toString(startedCount));
+        out.put("done", Long.toString(finishedCount));
+        out.put("skipped", Long.toString(skippedCount));
+        out.put("in_flight", Integer.toString(inFlight.size()));
+        out.put("in_flight_not_started", Long.toString(notStartedInFlight()));
+        out.put("untracked", Long.toString(untrackedCount));
+        out.put("oldest_in_flight_s", seconds(oldestInFlightNanos(nowNanos)));
+        out.put("queue", Integer.toString(queueNow));
+        out.put("parked_unloaded", Integer.toString(parkedNow));
+        out.put("max_queue", Integer.toString(maxQueue));
+        out.put("retry_own_not_full", Long.toString(ownNotFullRetries));
+        out.put("retry_structure_not_loaded", Long.toString(structureRetries));
+        putPercentiles(out, "queued_to_full_ms", queuedToFull);
+        putPercentiles(out, "full_to_first_layer_ms", fullToFirstLayer);
+        putPercentiles(out, "full_to_stable_ms", fullToStable);
+        out.put("chunks_with_layers", Integer.toString(fullToFirstLayer.size()));
+        putPercentiles(out, "wait_to_start_ms", waitToStart);
+        putPercentiles(out, "surface_ms", surface);
+        putPercentiles(out, "underground_ms", underground);
+        putPercentiles(out, "total_ms", total);
+        out.put("writes_per_chunk_p50", Long.toString(writesPerChunk.percentile(50)));
+        out.put("writes_per_chunk_max", Long.toString(writesPerChunk.percentile(100)));
+        out.put("ticks", Long.toString(ticks));
+        out.put("ticks_with_work", Long.toString(ticksWithWork));
+        out.put("ticks_budget_spent", Long.toString(ticksBudgetSpent));
+        putPercentiles(out, "tick_gap_ms", tickGap);
+        putPercentiles(out, "handler_ms", handler);
+        out.put("handler_share_pct", percent(handler.sum(), tickGap.sum()));
+        out.put("tick_overrun_s", seconds(overrunNanos()));
+        out.put("writes", Long.toString(writes));
+        out.put("writes_per_tick", ticks == 0 ? "0" : format(writes / (double) ticks));
+        out.put("write_avg_ms", writes == 0 ? "0" : millis(writeNanos / (double) writes));
+        out.put("write_max_ms", millis(maxWriteNanos));
+        out.put("slow_writes", Long.toString(slowWrites));
+        out.put("loads_during_writes", Long.toString(loadsDuringWrites));
+        out.put("findings", String.join(",", findings()));
+        return out;
+    }
+
+    /** {@link #values} as one {@code key=value} line. */
+    String raw(long nowNanos) {
+        StringBuilder text = new StringBuilder();
+        for (Map.Entry<String, String> entry : values(nowNanos).entrySet()) {
+            text.append(text.length() == 0 ? "" : " ").append(entry.getKey()).append('=').append(entry.getValue());
+        }
+        return text.toString();
+    }
+
+    /** A short readable summary for the chat. */
+    String summary(long nowNanos) {
+        Map<String, String> v = values(nowNanos);
+        return "over " + v.get("window_s") + " s: " + v.get("queued") + " new chunk(s) (" + v.get("arrival_per_s")
+                + "/s), " + v.get("done") + " done, " + v.get("in_flight") + " in flight (" + v.get("in_flight_not_started")
+                + " not started, oldest " + v.get("oldest_in_flight_s") + " s); per chunk p50/p95 ms: wait to start "
+                + v.get("wait_to_start_ms_p50") + "/" + v.get("wait_to_start_ms_p95") + ", surface "
+                + v.get("surface_ms_p50") + "/" + v.get("surface_ms_p95") + ", underground "
+                + v.get("underground_ms_p50") + "/" + v.get("underground_ms_p95") + ", total "
+                + v.get("total_ms_p50") + "/" + v.get("total_ms_p95") + "; from FULL to first layer "
+                + v.get("full_to_first_layer_ms_p50") + "/" + v.get("full_to_first_layer_ms_p95") + ", to stable "
+                + v.get("full_to_stable_ms_p50") + "/" + v.get("full_to_stable_ms_p95") + "; " + v.get("writes_per_chunk_p50")
+                + " writes per chunk (p50); write budget ran out on " + v.get("ticks_budget_spent") + " of "
+                + v.get("ticks_with_work") + " busy ticks; tick p50/p95/max ms " + v.get("tick_gap_ms_p50") + "/"
+                + v.get("tick_gap_ms_p95") + "/" + v.get("tick_gap_ms_max") + ", smoothing " + v.get("handler_share_pct")
+                + "% of tick time; " + v.get("slow_writes") + " slow write(s), " + v.get("loads_during_writes")
+                + " chunk load(s) during our writes; findings: " + v.get("findings");
+    }
+
+    /**
+     * Which of the four causes the numbers point at, strongest evidence first. Each is a plain
+     * threshold on what was measured, so it is a pointer to the figures, not a verdict:
+     * <ul>
+     *   <li>{@code sync-loads-in-writes}: any chunk load during our write, or any slow write.</li>
+     *   <li>{@code server-stall-outside-smoothing}: ticks ran over 50 ms by at least 10x our own
+     *       handler time, and the 95th-percentile tick took over 100 ms.</li>
+     *   <li>{@code write-budget-backlog}: the shared write budget ran out on at least 80% of ticks
+     *       with queued work.</li>
+     *   <li>{@code waiting-for-chunk-readiness}: median wait to start exceeded median conversion.</li>
+     * </ul>
+     * {@code none} when no threshold is met.
+     */
+    List<String> findings() {
+        List<String> found = new ArrayList<>();
+        if (loadsDuringWrites > 0 || slowWrites > 0) {
+            found.add("sync-loads-in-writes");
+        }
+        if (tickGap.percentile(95) > 2 * TICK_NANOS && overrunNanos() >= 10 * handler.sum()) {
+            found.add("server-stall-outside-smoothing");
+        }
+        if (ticksWithWork > 0 && ticksBudgetSpent * 5 >= ticksWithWork * 4) {
+            found.add("write-budget-backlog");
+        }
+        if (finishedCount > 0 && waitToStart.percentile(50) > surface.percentile(50) + underground.percentile(50)) {
+            found.add("waiting-for-chunk-readiness");
+        }
+        if (found.isEmpty()) {
+            found.add("none");
+        }
+        return found;
+    }
+
+    /** Time ticks ran past 50 ms, summed over the sampled ticks. */
+    private long overrunNanos() {
+        long overrun = 0;
+        Samples gaps = tickGap;
+        for (int i = 0; i < gaps.size(); i++) {
+            overrun += Math.max(0, gaps.values[i] - TICK_NANOS);
+        }
+        return overrun;
+    }
+
+    private long notStartedInFlight() {
+        return inFlight.values().stream().filter(e -> e.startedNanos < 0).count();
+    }
+
+    private long oldestInFlightNanos(long nowNanos) {
+        long oldest = 0;
+        for (InFlight entry : inFlight.values()) {
+            oldest = Math.max(oldest, nowNanos - entry.queuedNanos);
+        }
+        return oldest;
+    }
+
+    private String arrivalPerSecond() {
+        if (queuedCount < 2 || lastQueuedNanos <= firstQueuedNanos) {
+            return "0";
+        }
+        return format((queuedCount - 1) / ((lastQueuedNanos - firstQueuedNanos) / 1e9));
+    }
+
+    private static void putPercentiles(Map<String, String> out, String key, Samples samples) {
+        out.put(key + "_p50", millis(samples.percentile(50)));
+        out.put(key + "_p95", millis(samples.percentile(95)));
+        out.put(key + "_max", millis(samples.percentile(100)));
+    }
+
+    private static String percent(long part, long whole) {
+        return whole <= 0 ? "0" : format(100.0 * part / whole);
+    }
+
+    private static String millis(double nanos) {
+        return format(nanos / 1e6);
+    }
+
+    private static String seconds(long nanos) {
+        return format(nanos / 1e9);
+    }
+
+    private static String format(double value) {
+        return String.format(Locale.ROOT, "%.1f", value);
+    }
+}

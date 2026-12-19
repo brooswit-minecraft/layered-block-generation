@@ -1,0 +1,186 @@
+package io.github.brooswitminecraft.smoothslopes;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ConversionLatencyTest {
+    private static final long MS = 1_000_000L;
+
+    @Test
+    void routeTimingsStartAtFullAndSplitFirstLayerFromStable() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(1L, 0);
+        latency.notStarted(1L, ConversionLatency.NotStarted.OWN_CHUNK_NOT_FULL);
+        latency.fullSeen(1L, 100 * MS);
+        latency.notStarted(1L, ConversionLatency.NotStarted.STRUCTURE_REFERENCE_NOT_LOADED);
+        latency.started(1L, 150 * MS);
+        latency.write(1L, 400 * MS, MS);
+        latency.write(1L, 900 * MS, MS);
+        latency.surfaceDone(1L, 1000 * MS);
+        latency.done(1L, 3000 * MS);
+
+        Map<String, String> v = latency.values(3000 * MS);
+        assertEquals("100.0", v.get("queued_to_full_ms_p50"));
+        assertEquals("300.0", v.get("full_to_first_layer_ms_p50"), "first write 400 ms minus FULL at 100 ms");
+        assertEquals("2900.0", v.get("full_to_stable_ms_p50"));
+        assertEquals("150.0", v.get("wait_to_start_ms_p50"));
+        assertEquals("850.0", v.get("surface_ms_p50"));
+        assertEquals("2000.0", v.get("underground_ms_p50"));
+        assertEquals("2", v.get("writes_per_chunk_p50"));
+        assertEquals("1", v.get("retry_own_not_full"));
+        assertEquals("1", v.get("retry_structure_not_loaded"));
+        assertEquals("1", v.get("chunks_with_layers"));
+        assertEquals("0", v.get("in_flight"));
+    }
+
+    @Test
+    void aChunkThatNeverWritesHasNoFirstLayerSample() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(7L, 0);
+        latency.fullSeen(7L, 10 * MS);
+        latency.started(7L, 10 * MS);
+        latency.done(7L, 20 * MS);
+        Map<String, String> v = latency.values(20 * MS);
+        assertEquals("0", v.get("chunks_with_layers"));
+        assertEquals("10.0", v.get("full_to_stable_ms_p50"));
+    }
+
+    @Test
+    void smoothingTurnedOffCountsAsSkippedNotDone() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(3L, 0);
+        latency.done(3L, 5 * MS);
+        Map<String, String> v = latency.values(5 * MS);
+        assertEquals("1", v.get("skipped"));
+        assertEquals("0", v.get("done"));
+    }
+
+    @Test
+    void inFlightReportsNotStartedAndOldest() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(1L, 0);
+        latency.queued(2L, 2000 * MS);
+        latency.started(2L, 2100 * MS);
+        Map<String, String> v = latency.values(5000 * MS);
+        assertEquals("2", v.get("in_flight"));
+        assertEquals("1", v.get("in_flight_not_started"));
+        assertEquals("5.0", v.get("oldest_in_flight_s"));
+        assertEquals("0.5", v.get("arrival_per_s"));
+    }
+
+    @Test
+    void aLoadDuringOurWriteOrASlowWriteFlagsSynchronousLoads() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.write(1L, MS, MS);
+        assertFalse(latency.findings().contains("sync-loads-in-writes"));
+        latency.loadDuringWrite();
+        assertTrue(latency.findings().contains("sync-loads-in-writes"));
+
+        ConversionLatency slow = new ConversionLatency(0);
+        slow.write(1L, 0, ConversionLatency.SLOW_WRITE_NANOS);
+        assertEquals("1", slow.values(0).get("slow_writes"));
+        assertTrue(slow.findings().contains("sync-loads-in-writes"));
+    }
+
+    @Test
+    void longTicksThatSmoothingBarelyUsedPointOutsideSmoothing() {
+        ConversionLatency latency = new ConversionLatency(0);
+        long t = 0;
+        for (int i = 0; i < 20; i++) {
+            latency.tickStarted(t);
+            latency.tickEnded(t, t + MS, 0, 0, false, false);
+            t += 500 * MS; // every tick took 500 ms, our handler 1 ms of it
+        }
+        latency.tickStarted(t);
+        Map<String, String> v = latency.values(t);
+        assertEquals("500.0", v.get("tick_gap_ms_p95"));
+        assertTrue(latency.findings().contains("server-stall-outside-smoothing"), latency.findings().toString());
+    }
+
+    @Test
+    void longTicksSpentInOurHandlerAreNotBlamedElsewhere() {
+        ConversionLatency latency = new ConversionLatency(0);
+        long t = 0;
+        for (int i = 0; i < 20; i++) {
+            latency.tickStarted(t);
+            latency.tickEnded(t, t + 400 * MS, 0, 0, false, false);
+            t += 500 * MS;
+        }
+        latency.tickStarted(t);
+        assertFalse(latency.findings().contains("server-stall-outside-smoothing"), latency.findings().toString());
+    }
+
+    @Test
+    void theBudgetRunningOutOnMostBusyTicksIsABacklog() {
+        ConversionLatency latency = new ConversionLatency(0);
+        for (int i = 0; i < 10; i++) {
+            latency.tickEnded(0, MS, 30, 0, true, i < 8);
+        }
+        latency.tickEnded(0, MS, 0, 0, false, false); // an idle tick does not count against the share
+        assertEquals(List.of("write-budget-backlog"), latency.findings());
+        assertEquals("30", latency.values(0).get("max_queue"));
+    }
+
+    @Test
+    void waitingLongerToStartThanToConvertPointsAtReadiness() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(1L, 0);
+        latency.fullSeen(1L, 5000 * MS);
+        latency.started(1L, 5000 * MS);
+        latency.surfaceDone(1L, 5100 * MS);
+        latency.done(1L, 5200 * MS);
+        assertTrue(latency.findings().contains("waiting-for-chunk-readiness"));
+    }
+
+    @Test
+    void nothingMeasuredMeansNoFinding() {
+        assertEquals(List.of("none"), new ConversionLatency(0).findings());
+    }
+
+    @Test
+    void writesToAChunkNotBeingTrackedStillCount() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.write(99L, MS, 2 * MS);
+        Map<String, String> v = latency.values(MS);
+        assertEquals("1", v.get("writes"));
+        assertEquals("2.0", v.get("write_max_ms"));
+    }
+
+    @Test
+    void rawIsOneLineOfKeyValuePairs() {
+        String raw = new ConversionLatency(0).raw(0);
+        assertFalse(raw.contains("\n"));
+        assertTrue(raw.startsWith("window_s=0.0 queued=0 "), raw);
+        assertTrue(raw.endsWith(" findings=none"), raw);
+    }
+
+    @Test
+    void samplesKeepOnlyTheNewestAndUseNearestRank() {
+        ConversionLatency.Samples samples = new ConversionLatency.Samples(3);
+        samples.add(100);
+        samples.add(1);
+        samples.add(2);
+        samples.add(3); // pushes out 100
+        assertEquals(3, samples.size());
+        assertEquals(3, samples.percentile(100));
+        assertEquals(2, samples.percentile(50));
+        assertEquals(6, samples.sum());
+        assertEquals(0, new ConversionLatency.Samples(4).percentile(50));
+    }
+
+    @Test
+    void trackingIsBoundedAndTheRestIsCountedAsUntracked() {
+        ConversionLatency latency = new ConversionLatency(0);
+        for (long chunk = 0; chunk <= ConversionLatency.IN_FLIGHT_LIMIT; chunk++) {
+            latency.queued(chunk, 0);
+        }
+        assertEquals(ConversionLatency.IN_FLIGHT_LIMIT, latency.inFlightCount());
+        assertEquals("1", latency.values(0).get("untracked"));
+    }
+}

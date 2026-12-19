@@ -219,6 +219,125 @@ def scan(port):
     return hits, plain_only
 
 
+# Conversion-latency route probe (diagnostics only, never a pass/fail threshold). A fixed route of
+# fresh chunks far from the scanned grid, loaded leg by leg the way a player walking east would
+# load them, timed by the mod's own /smoothslopes debug latency counters from each chunk reaching
+# FULL to its first layer and to stable (smoothing finished), with the server thread's stack
+# sampled during every tick over STACK_THRESHOLD_MS. Run identically with smoothing on and off, so
+# the long ticks and timings smoothing adds can be told apart from what FreeTerraForged's own
+# generation costs.
+ROUTE_START_CHUNK = (256, 0)   # block x=4096, z=0: nowhere near the scanned grid or spawn
+ROUTE_LEG_CHUNKS = 3           # each leg forceloads a 3x3-chunk block...
+ROUTE_LEGS = 6                 # ...6 legs, moving 3 chunks east each time: 54 fresh chunks
+ROUTE_LEG_SECONDS = 5
+ROUTE_POLL_SECONDS = 2
+ROUTE_SETTLE_DEADLINE = 180    # seconds after the last leg to wait for every chunk to finish
+STACK_THRESHOLD_MS = 100
+
+
+def latency_raw(port):
+    response = rcon('127.0.0.1', port, RCON_PASSWORD, "smoothslopes debug latency raw")[0]
+    if "latency dimension=" not in response:
+        raise RuntimeError(f"/smoothslopes debug latency raw gave no figures: {response!r}")
+    text = response[response.index("latency dimension="):].strip()
+    values = {}
+    for pair in text.split(" ")[1:]:
+        if "=" in pair:
+            key, value = pair.split("=", 1)
+            values[key] = value
+    return values
+
+
+def route_legs():
+    x0, z0 = ROUTE_START_CHUNK
+    for leg in range(ROUTE_LEGS):
+        cx = x0 + leg * ROUTE_LEG_CHUNKS
+        yield (cx * 16, z0 * 16, (cx + ROUTE_LEG_CHUNKS) * 16 - 1, (z0 + ROUTE_LEG_CHUNKS) * 16 - 1)
+
+
+def route_probe(port, label, smoothing_on):
+    rcon('127.0.0.1', port, RCON_PASSWORD,
+         f"smoothslopes debug latency stacks {STACK_THRESHOLD_MS}", "smoothslopes debug latency reset")
+    started = time.monotonic()
+    timeline = []
+
+    def poll(phase):
+        values = latency_raw(port)
+        values["t_s"] = round(time.monotonic() - started, 1)
+        values["phase"] = phase
+        timeline.append(values)
+        print(f"route[{label}] {phase} t={values['t_s']} " + " ".join(
+            f"{k}={values.get(k)}" for k in ("queued", "done", "skipped", "in_flight", "queue",
+                                             "full_to_first_layer_ms_p50", "full_to_stable_ms_p50",
+                                             "tick_gap_ms_max", "long_ticks", "findings")), flush=True)
+        return values
+
+    legs = list(route_legs())
+    for index, (ax, az, bx, bz) in enumerate(legs):
+        rcon('127.0.0.1', port, RCON_PASSWORD, f"forceload add {ax} {az} {bx} {bz}")
+        leg_end = time.monotonic() + ROUTE_LEG_SECONDS
+        while time.monotonic() < leg_end:
+            time.sleep(ROUTE_POLL_SECONDS)
+            poll(f"leg{index + 1}")
+    expected = ROUTE_LEGS * ROUTE_LEG_CHUNKS * ROUTE_LEG_CHUNKS
+    deadline = time.monotonic() + ROUTE_SETTLE_DEADLINE
+    settled = False
+    last_queued, stable_polls = None, 0
+    while time.monotonic() < deadline:
+        time.sleep(ROUTE_POLL_SECONDS)
+        values = poll("settle")
+        queued = int(values.get("queued", "0"))
+        finished = int(values.get("done", "0")) + int(values.get("skipped", "0"))
+        if smoothing_on:
+            if queued >= expected and int(values.get("in_flight", "1")) == 0 and finished >= expected:
+                settled = True
+                break
+        else:
+            stable_polls = stable_polls + 1 if queued == last_queued and queued >= expected else 0
+            last_queued = queued
+            if stable_polls >= 3:
+                settled = True
+                break
+    final = poll("final")
+    rcon('127.0.0.1', port, RCON_PASSWORD, "smoothslopes debug latency stacks off")
+    for ax, az, bx, bz in legs:
+        rcon('127.0.0.1', port, RCON_PASSWORD, f"forceload remove {ax} {az} {bx} {bz}")
+    result = {
+        "label": label,
+        "smoothing": smoothing_on,
+        "route": {"start_chunk": ROUTE_START_CHUNK, "leg_chunks": ROUTE_LEG_CHUNKS, "legs": ROUTE_LEGS,
+                  "leg_seconds": ROUTE_LEG_SECONDS, "expected_chunks": expected},
+        "stack_threshold_ms": STACK_THRESHOLD_MS,
+        "settled": settled,
+        "seconds": round(time.monotonic() - started, 1),
+        "final": final,
+        "timeline": timeline,
+    }
+    Path(f'ftf-route-{label}.json').write_text(json.dumps(result, indent=2))
+    return result
+
+
+def route_comparison(on, off):
+    keys = ["queued", "done", "skipped", "in_flight", "queued_to_full_ms_p50", "queued_to_full_ms_p95",
+            "full_to_first_layer_ms_p50", "full_to_first_layer_ms_p95", "full_to_first_layer_ms_max",
+            "full_to_stable_ms_p50", "full_to_stable_ms_p95", "full_to_stable_ms_max", "writes_per_chunk_p50",
+            "ticks_budget_spent", "ticks_with_work", "tick_gap_ms_p50", "tick_gap_ms_p95", "tick_gap_ms_max",
+            "tick_overrun_s", "handler_share_pct", "slow_writes", "loads_during_writes", "long_ticks",
+            "long_tick_total_s", "long_tick_max_ms", "stack_samples", "stacks_smoothing_waiting_on_chunk",
+            "stacks_smoothing", "stacks_chunk_wait_outside_smoothing", "stacks_worldgen", "stacks_other",
+            "stacks_top", "findings"]
+    comparison = {
+        "settled": {"smoothing_on": on["settled"], "smoothing_off": off["settled"]},
+        "seconds": {"smoothing_on": on["seconds"], "smoothing_off": off["seconds"]},
+        "figures": {key: {"smoothing_on": on["final"].get(key), "smoothing_off": off["final"].get(key)} for key in keys},
+    }
+    Path('ftf-route-comparison.json').write_text(json.dumps(comparison, indent=2))
+    print("route comparison (smoothing on | off):", flush=True)
+    for key in keys:
+        print(f"  {key}: {comparison['figures'][key]['smoothing_on']} | {comparison['figures'][key]['smoothing_off']}", flush=True)
+    return comparison
+
+
 def main():
     repo_dir = Path(sys.argv[1]).resolve()
     datapack_dir = Path(sys.argv[2]).resolve()
@@ -226,6 +345,7 @@ def main():
 
     runs = [("enabled", 25580, 25590, True), ("disabled", 25581, 25591, False)]
     results = {}
+    routes = {}
     for label, port, rcon_port, worldgen_smoothing in runs:
         level_name = f"ftf-acceptance-{label}"
         game_dir = repo_dir / 'run'
@@ -236,8 +356,12 @@ def main():
         process, log = run_server(repo_dir, workdir / f'ftf-acceptance-{label}-server.log')
         try:
             results[label] = scan(rcon_port)
+            # After the gating scan, so the scan itself is unchanged by the probe.
+            routes[label] = route_probe(rcon_port, label, worldgen_smoothing)
         finally:
             stop_server(process, log, rcon_port)
+
+    route_comparison(routes["enabled"], routes["disabled"])
 
     enabled_hits, enabled_plain = results["enabled"]
     disabled_hits, disabled_plain = results["disabled"]

@@ -325,25 +325,74 @@ public final class ChunkSmoothing {
     static void forgetLevel(ServerLevel level) {
         CHUNK_PROGRESS.remove(level);
         WRITE_BUDGET_THIS_TICK.forget(level);
+        LATENCY.remove(level);
+    }
+
+    /**
+     * Per-level conversion-latency counts for {@code /smoothslopes debug latency}. Created on the
+     * level's first freshly generated chunk; only counts, never changes what smoothing does.
+     */
+    private static final Map<ServerLevel, ConversionLatency> LATENCY = new ConcurrentHashMap<>();
+
+    static ConversionLatency latency(ServerLevel level) {
+        return LATENCY.computeIfAbsent(level, l -> new ConversionLatency(System.nanoTime()));
+    }
+
+    static ConversionLatency latencyIfPresent(ServerLevel level) {
+        return LATENCY.get(level);
+    }
+
+    /** Starts a fresh measuring window. Chunks already in progress are not counted in it. */
+    static void resetLatency(ServerLevel level) {
+        LATENCY.put(level, new ConversionLatency(System.nanoTime()));
+    }
+
+    /** The level whose block write is running on {@link #writingThread} right now, or null. */
+    private static volatile ServerLevel writingLevel;
+    private static volatile Thread writingThread;
+
+    /**
+     * Called for every chunk load. A load that fires on the same thread while one of our own block
+     * writes is still running means that write waited for a chunk to load (a synchronous load from
+     * a block-change hook, e.g. Sable's), so it is counted against the writing level.
+     */
+    static void noteChunkLoad() {
+        ServerLevel level = writingLevel;
+        if (level != null && writingThread == Thread.currentThread()) {
+            ConversionLatency latency = LATENCY.get(level);
+            if (latency != null) {
+                latency.loadDuringWrite();
+            }
+        }
     }
 
     /** @return whether this chunk's smoothing is now fully done; {@code false} means the caller must call back in later. */
     public static boolean smooth(ServerLevel level, ChunkPos pos) {
         if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) {
+            ConversionLatency off = latencyIfPresent(level);
+            if (off != null) {
+                off.done(pos.toLong(), System.nanoTime()); // counted as skipped
+            }
             return true;
         }
         Map<ChunkPos, ChunkProgress> levelProgress = CHUNK_PROGRESS.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
         ChunkProgress progress = levelProgress.get(pos);
+        ConversionLatency latency = latency(level);
         if (progress == null) {
-            progress = startChunk(level, pos);
+            progress = startChunk(level, pos, latency);
             if (progress == null) {
                 return false; // own chunk not generation-complete yet, or a referenced structure isn't readable yet: not started, retry later
             }
             levelProgress.put(pos, progress);
+            latency.started(pos.toLong(), System.nanoTime());
         }
         continueChunk(level, pos, progress);
+        if (progress.surfaceDone()) {
+            latency.surfaceDone(pos.toLong(), System.nanoTime());
+        }
         if (progress.done()) {
             levelProgress.remove(pos);
+            latency.done(pos.toLong(), System.nanoTime());
             return true;
         }
         return false;
@@ -365,7 +414,7 @@ public final class ChunkSmoothing {
      * smooths that chunk, same as before, but the common case (a reference that resolves shortly
      * after) now actually succeeds instead of being silently skipped forever.
      */
-    private static ChunkProgress startChunk(ServerLevel level, ChunkPos pos) {
+    private static ChunkProgress startChunk(ServerLevel level, ChunkPos pos, ConversionLatency latency) {
         int x0 = pos.getMinBlockX();
         int z0 = pos.getMinBlockZ();
 
@@ -377,14 +426,17 @@ public final class ChunkSmoothing {
         // already-resolved reference too, never straight through the level.
         ChunkAccess ownChunk = loadedChunkOrNull(level, x0 >> 4, z0 >> 4);
         if (ownChunk == null) {
+            latency.notStarted(pos.toLong(), ConversionLatency.NotStarted.OWN_CHUNK_NOT_FULL);
             return null;
         }
+        latency.fullSeen(pos.toLong(), System.nanoTime());
 
         // The chunk's own structure starts/references. If a referenced structure's start chunk isn't
         // readable yet, retry later rather than silently smoothing a column that structure might
         // actually cover.
         Optional<List<StructureBounds>> structures = structureBoundsNear(level, ownChunk);
         if (structures.isEmpty()) {
+            latency.notStarted(pos.toLong(), ConversionLatency.NotStarted.STRUCTURE_REFERENCE_NOT_LOADED);
             return null;
         }
         List<StructureBounds> structureBounds = structures.get();
@@ -1395,6 +1447,25 @@ public final class ChunkSmoothing {
      * now reports.
      */
     private static void setViaChunk(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState newState) {
+        // Timed, and marked as running, for /smoothslopes debug latency: a slow write, or a chunk
+        // load firing during it (see noteChunkLoad), means it waited on something outside this mod.
+        long start = System.nanoTime();
+        writingLevel = level;
+        writingThread = Thread.currentThread();
+        try {
+            applyViaChunk(level, chunk, pos, newState);
+        } finally {
+            writingLevel = null;
+            writingThread = null;
+            long end = System.nanoTime();
+            ConversionLatency latency = LATENCY.get(level);
+            if (latency != null) {
+                latency.write(chunk.getPos().toLong(), end, end - start);
+            }
+        }
+    }
+
+    private static void applyViaChunk(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState newState) {
         BlockState oldState = chunk.setBlockState(pos, newState, false);
         if (oldState == null) {
             return; // same early-exit Level.setBlock itself has, e.g. a position outside this chunk's loaded section range

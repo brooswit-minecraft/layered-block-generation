@@ -19,6 +19,14 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  *   <li>{@code /smoothslopes debug release}: end every hold in this dimension, so held writes go through.</li>
  *   <li>{@code /smoothslopes debug status}: what is held, how many chunks are in each pass, and how
  *       many underground writes are waiting for a neighbouring chunk, with the lowest listed.</li>
+ *   <li>{@code /smoothslopes debug latency}: where fresh-chunk conversion time went in this
+ *       dimension since the window began ({@link ConversionLatency}), plus long-tick stack counts
+ *       ({@link LongTickStacks}) when sampling is on. {@code latency raw} prints the same figures
+ *       as one {@code key=value} line for scripts.</li>
+ *   <li>{@code /smoothslopes debug latency reset}: start a new window in this dimension (and a new
+ *       stack window if sampling is on).</li>
+ *   <li>{@code /smoothslopes debug latency stacks <ms>} / {@code stacks off}: sample the server
+ *       thread's stack during every tick longer than {@code ms} ({@link LongTickSampler}).</li>
  * </ul>
  *
  * Each command acts only on the dimension it runs in, and holds end when that level unloads,
@@ -43,7 +51,14 @@ final class SmoothSlopesDebugCommand {
                                         .then(Commands.argument("z", IntegerArgumentType.integer())
                                                 .executes(SmoothSlopesDebugCommand::holdChunk))))
                         .then(Commands.literal("release").executes(SmoothSlopesDebugCommand::release))
-                        .then(Commands.literal("status").executes(SmoothSlopesDebugCommand::status))));
+                        .then(Commands.literal("status").executes(SmoothSlopesDebugCommand::status))
+                        .then(Commands.literal("latency").executes(SmoothSlopesDebugCommand::latency)
+                                .then(Commands.literal("raw").executes(SmoothSlopesDebugCommand::latencyRaw))
+                                .then(Commands.literal("reset").executes(SmoothSlopesDebugCommand::latencyReset))
+                                .then(Commands.literal("stacks")
+                                        .then(Commands.literal("off").executes(SmoothSlopesDebugCommand::stacksOff))
+                                        .then(Commands.argument("ms", IntegerArgumentType.integer(51, 60_000))
+                                                .executes(SmoothSlopesDebugCommand::stacksOn))))));
     }
 
     private static int holdAll(CommandContext<CommandSourceStack> context) {
@@ -77,6 +92,59 @@ final class SmoothSlopesDebugCommand {
         ServerLevel level = context.getSource().getLevel();
         return report(context, level.dimension().location() + ": holding " + DebugBorderHold.describe(level) + "; "
                 + ChunkSmoothing.pendingReport(level, STATUS_LIST_LIMIT));
+    }
+
+    private static int latency(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        ConversionLatency latency = ChunkSmoothing.latencyIfPresent(level);
+        String figures = latency == null ? "no fresh chunk generated yet" : latency.summary(System.nanoTime());
+        return report(context, level.dimension().location() + " conversion latency " + figures + stacksSummary());
+    }
+
+    private static int latencyRaw(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        ConversionLatency latency = ChunkSmoothing.latencyIfPresent(level);
+        StringBuilder raw = new StringBuilder("latency dimension=").append(level.dimension().location());
+        if (latency != null) {
+            raw.append(' ').append(latency.raw(System.nanoTime()));
+        }
+        raw.append(" stacks_threshold_ms=").append(LongTickSampler.running() ? LongTickSampler.thresholdMillis() : 0);
+        if (LongTickSampler.running()) {
+            LongTickSampler.stacks().values().forEach((key, value) -> raw.append(' ').append(key).append('=').append(value));
+        }
+        return report(context, raw.toString());
+    }
+
+    private static int latencyReset(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        ChunkSmoothing.resetLatency(level);
+        if (LongTickSampler.running()) {
+            LongTickSampler.start(LongTickSampler.thresholdMillis());
+        }
+        return report(context, "Started a new conversion latency window in " + level.dimension().location()
+                + "; chunks already in progress are not counted");
+    }
+
+    private static int stacksOn(CommandContext<CommandSourceStack> context) {
+        int ms = IntegerArgumentType.getInteger(context, "ms");
+        LongTickSampler.start(ms);
+        return report(context, "Sampling the server thread's stack during ticks longer than " + ms
+                + " ms until /smoothslopes debug latency stacks off; the first "
+                + LongTickSampler.LOGGED_TICKS_PER_WINDOW + " go to the server log");
+    }
+
+    private static int stacksOff(CommandContext<CommandSourceStack> context) {
+        LongTickSampler.stop();
+        return report(context, "Stopped long-tick stack sampling");
+    }
+
+    private static String stacksSummary() {
+        if (!LongTickSampler.running()) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder("; long ticks over ").append(LongTickSampler.thresholdMillis()).append(" ms:");
+        LongTickSampler.stacks().values().forEach((key, value) -> text.append(' ').append(key).append('=').append(value));
+        return text.toString();
     }
 
     private static int report(CommandContext<CommandSourceStack> context, String message) {

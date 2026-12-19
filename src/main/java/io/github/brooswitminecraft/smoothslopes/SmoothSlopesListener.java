@@ -79,9 +79,11 @@ public final class SmoothSlopesListener {
         if (!(event.getLevel() instanceof ServerLevel serverLevel)) {
             return;
         }
+        ChunkSmoothing.noteChunkLoad();
         ChunkPos pos = event.getChunk().getPos();
         if (event.isNewChunk()) {
             PENDING.computeIfAbsent(serverLevel, l -> new ArrayDeque<>()).add(pos);
+            ChunkSmoothing.latency(serverLevel).queued(pos.toLong(), System.nanoTime());
             return;
         }
         // An ordinary reload: only relevant if this exact position was parked waiting for one --
@@ -96,10 +98,18 @@ public final class SmoothSlopesListener {
         if (!(event.getLevel() instanceof ServerLevel serverLevel)) {
             return;
         }
+        // Measuring only (see ConversionLatency): the time since this level's previous tick, and
+        // this handler's own time, so a slow tick caused elsewhere is not blamed on smoothing.
+        ConversionLatency latency = ChunkSmoothing.latencyIfPresent(serverLevel);
+        long tickStart = System.nanoTime();
+        if (latency != null) {
+            latency.tickStarted(tickStart);
+        }
         Deque<ChunkPos> queue = PENDING.get(serverLevel);
         if (queue == null) {
             return;
         }
+        boolean hadWork = !queue.isEmpty();
         Set<ChunkPos> deferred = DEFERRED.computeIfAbsent(serverLevel, l -> ConcurrentHashMap.newKeySet());
         // MINECRAFT-630 review: resets this level's shared surface/interior write budget ONCE per tick,
         // before draining -- every chunk drained below shares that one allotment, so the
@@ -124,6 +134,11 @@ public final class SmoothSlopesListener {
                 pos -> ChunkSmoothing.mightBeLoaded(serverLevel, pos.x, pos.z),
                 pos -> ChunkSmoothing.smooth(serverLevel, pos),
                 deferred::add);
+        if (latency != null) {
+            long tickEnd = System.nanoTime();
+            boolean budgetSpent = !budget.canAfford(1) || !budget.timeRemains(tickEnd);
+            latency.tickEnded(tickStart, tickEnd, queue.size(), deferred.size(), hadWork, budgetSpent);
+        }
     }
 
     public static void onLevelUnload(LevelEvent.Unload event) {
