@@ -1,0 +1,78 @@
+# Disposable measurement only, not a release gate: the fixed 54-chunk fresh route from the
+# FreeTerraForged acceptance job, run on the exact pack from the Dec 19 report (NeoForge 21.1.268,
+# FreeTerraForged 1.0.0, Sable 2.0.5, Layered Slopes 0.7.0, Atmosphere 0.21.0-alpha.1, Flowing
+# Fluids 1.0.8; see tools/exact-pack-route/pack.json), smoothing on vs off, each in a brand-new
+# world on this runner. Never touches a player's save or server.
+name: exact-pack-route
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exact-pack-route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Build Smooth Slopes and FreeTerraForged's default preset datapack
+        run: |
+          set -o pipefail
+          ./gradlew jar downloadFreeTerraForged runFtfPresetData --no-daemon 2>&1 | tee exact-build.log
+          test -f build/ftf-preset-data/freeterraforged_default_preset/pack.mcmeta
+          test -f build/ftf-preset-data/freeterraforged_deep_preset/pack.mcmeta
+
+      - name: Install the exact NeoForge server
+        run: |
+          neo=$(python3 -c "import json;print(json.load(open('tools/exact-pack-route/pack.json'))['neoforge'])")
+          curl -fsSL -o neoforge-installer.jar \
+            "https://maven.neoforged.net/releases/net/neoforged/neoforge/${neo}/neoforge-${neo}-installer.jar"
+          mkdir -p exact-server
+          (cd exact-server && java -jar ../neoforge-installer.jar --installServer > ../exact-installer.log 2>&1)
+          test -f exact-server/run.sh
+
+      - name: Assemble the exact pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/exact-pack-route/fetch_pack.py tools/exact-pack-route/pack.json exact-server/mods
+          cp "$(ls build/libs/*.jar | grep -v sources)" exact-server/mods/
+          cp build/freeterraforged/*.jar exact-server/mods/
+          ls -la exact-server/mods
+
+      - name: Run the fixed route, smoothing on vs off
+        run: python3 tools/exact-pack-route/exact_pack_route.py exact-server build/ftf-preset-data/freeterraforged_default_preset
+
+      # The same route in a FreeTerraForged world whose floor is Y=-256 (the default preset with
+      # worldDepth 256), to count natural coverage below Y=-64. Fails if the world floor is not
+      # -256 or the route has no natural, eligible floor or ceiling below -64.
+      - name: Run the fixed route in a deep world (floor Y=-256), smoothing on vs off
+        if: success() || failure()
+        run: python3 tools/exact-pack-route/exact_pack_route.py exact-server build/ftf-preset-data/freeterraforged_deep_preset --prefix deep --expect-min-y -256
+
+      - name: Preserve route evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-pack-route
+          path: |
+            pack-manifest.json
+            exact-route-*.log
+            exact-route-comparison.json
+            exact-route-deep-comparison.json
+            exact-route-deep-control.json
+            ftf-route-exact-*.json
+            ftf-route-deep-*.json
+            exact-installer.log
+            exact-server/logs/latest.log
+          if-no-files-found: warn

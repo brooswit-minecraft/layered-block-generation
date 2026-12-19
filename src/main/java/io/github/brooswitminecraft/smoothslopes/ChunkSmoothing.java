@@ -325,25 +325,79 @@ public final class ChunkSmoothing {
     static void forgetLevel(ServerLevel level) {
         CHUNK_PROGRESS.remove(level);
         WRITE_BUDGET_THIS_TICK.forget(level);
+        LATENCY.remove(level);
+    }
+
+    /**
+     * Per-level conversion-latency counts for {@code /smoothslopes debug latency}. Created on the
+     * level's first freshly generated chunk; only counts, never changes what smoothing does.
+     */
+    private static final Map<ServerLevel, ConversionLatency> LATENCY = new ConcurrentHashMap<>();
+
+    static ConversionLatency latency(ServerLevel level) {
+        return LATENCY.computeIfAbsent(level, l -> new ConversionLatency(System.nanoTime()));
+    }
+
+    static ConversionLatency latencyIfPresent(ServerLevel level) {
+        return LATENCY.get(level);
+    }
+
+    /** Starts a fresh measuring window. Chunks already in progress are not counted in it. */
+    static void resetLatency(ServerLevel level) {
+        LATENCY.put(level, new ConversionLatency(System.nanoTime()));
+    }
+
+    /** The level whose block write is running on {@link #writingThread} right now, or null. */
+    private static volatile ServerLevel writingLevel;
+    private static volatile Thread writingThread;
+
+    /**
+     * Called for every chunk load. A load that fires on the same thread while one of our own block
+     * writes is still running means that write waited for a chunk to load (a synchronous load from
+     * a block-change hook, e.g. Sable's), so it is counted against the writing level.
+     */
+    static void noteChunkLoad() {
+        ServerLevel level = writingLevel;
+        if (level != null && writingThread == Thread.currentThread()) {
+            ConversionLatency latency = LATENCY.get(level);
+            if (latency != null) {
+                latency.loadDuringWrite();
+            }
+        }
     }
 
     /** @return whether this chunk's smoothing is now fully done; {@code false} means the caller must call back in later. */
     public static boolean smooth(ServerLevel level, ChunkPos pos) {
         if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) {
+            ConversionLatency off = latencyIfPresent(level);
+            if (off != null) {
+                off.done(pos.toLong(), System.nanoTime()); // counted as skipped
+            }
             return true;
         }
         Map<ChunkPos, ChunkProgress> levelProgress = CHUNK_PROGRESS.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
         ChunkProgress progress = levelProgress.get(pos);
+        ConversionLatency latency = latency(level);
         if (progress == null) {
-            progress = startChunk(level, pos);
+            progress = startChunk(level, pos, latency);
             if (progress == null) {
                 return false; // own chunk not generation-complete yet, or a referenced structure isn't readable yet: not started, retry later
             }
             levelProgress.put(pos, progress);
+            latency.started(pos.toLong(), System.nanoTime());
         }
+        latency.visited(pos.toLong());
+        latency.worldMinY(level.getMinBuildHeight());
         continueChunk(level, pos, progress);
+        if (progress.surfaceDone()) {
+            latency.surfaceDone(pos.toLong(), System.nanoTime());
+        }
+        if (progress.surfaceDone() && progress.haloDone()) {
+            latency.haloDone(pos.toLong(), System.nanoTime());
+        }
         if (progress.done()) {
             levelProgress.remove(pos);
+            latency.done(pos.toLong(), System.nanoTime());
             return true;
         }
         return false;
@@ -365,7 +419,7 @@ public final class ChunkSmoothing {
      * smooths that chunk, same as before, but the common case (a reference that resolves shortly
      * after) now actually succeeds instead of being silently skipped forever.
      */
-    private static ChunkProgress startChunk(ServerLevel level, ChunkPos pos) {
+    private static ChunkProgress startChunk(ServerLevel level, ChunkPos pos, ConversionLatency latency) {
         int x0 = pos.getMinBlockX();
         int z0 = pos.getMinBlockZ();
 
@@ -377,14 +431,17 @@ public final class ChunkSmoothing {
         // already-resolved reference too, never straight through the level.
         ChunkAccess ownChunk = loadedChunkOrNull(level, x0 >> 4, z0 >> 4);
         if (ownChunk == null) {
+            latency.notStarted(pos.toLong(), ConversionLatency.NotStarted.OWN_CHUNK_NOT_FULL);
             return null;
         }
+        latency.fullSeen(pos.toLong(), System.nanoTime());
 
         // The chunk's own structure starts/references. If a referenced structure's start chunk isn't
         // readable yet, retry later rather than silently smoothing a column that structure might
         // actually cover.
         Optional<List<StructureBounds>> structures = structureBoundsNear(level, ownChunk);
         if (structures.isEmpty()) {
+            latency.notStarted(pos.toLong(), ConversionLatency.NotStarted.STRUCTURE_REFERENCE_NOT_LOADED);
             return null;
         }
         List<StructureBounds> structureBounds = structures.get();
@@ -871,6 +928,7 @@ public final class ChunkSmoothing {
                 yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))));
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
+            noteOwnColumnScanned(level, pos, hx, hz, outcome.finished());
             progress.haloScan = null;
             progress.haloColumn++;
         } else {
@@ -1102,6 +1160,47 @@ public final class ChunkSmoothing {
     }
 
     /**
+     * For {@code /smoothslopes debug latency}: why a referenced start chunk was not readable on this
+     * visit -- no holder at all, or a holder short of FULL, split by whether its STRUCTURE_STARTS
+     * stage can already be read without waiting. Read only; nothing here resolves the reference.
+     */
+    private static void noteUnresolvedReference(ServerLevel level, int chunkX, int chunkZ) {
+        ConversionLatency latency = LATENCY.get(level);
+        if (latency == null) {
+            return;
+        }
+        ChunkHolder holder = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
+        if (holder == null) {
+            latency.unresolvedReference(ConversionLatency.UnresolvedReference.NO_HOLDER);
+            return;
+        }
+        ChunkAccess starts = NonBlockingRead.orNullOnExceptionalCompletion(
+                () -> holder.getChunkIfPresent(ChunkStatus.STRUCTURE_STARTS));
+        latency.unresolvedReference(starts != null
+                ? ConversionLatency.UnresolvedReference.STARTS_READABLE
+                : ConversionLatency.UnresolvedReference.STARTS_NOT_READABLE);
+    }
+
+    /** For {@code /smoothslopes debug latency}: deep coverage of one of this chunk's own columns. */
+    private static void noteOwnColumnScanned(ServerLevel level, ChunkPos pos, int hx, int hz, List<Transition> found) {
+        if (hx < 1 || hx > 16 || hz < 1 || hz > 16) {
+            return; // a border column: it belongs to the neighbour, which counts it as its own
+        }
+        ConversionLatency latency = LATENCY.get(level);
+        if (latency == null) {
+            return;
+        }
+        int deep = 0;
+        for (Transition transition : found) {
+            if (transition.topSolidY() < ConversionLatency.DEEP_Y) {
+                deep++;
+                latency.deepTransitionFound(pos.getMinBlockX() + hx - 1, transition.topSolidY(), pos.getMinBlockZ() + hz - 1);
+            }
+        }
+        latency.ownColumnScanned(pos.toLong(), found.size(), deep);
+    }
+
+    /**
      * Bounding boxes of every structure touching this chunk: ones that start here (always resolvable,
      * no lookup needed), plus ones that merely reference this chunk, resolved from the chunk that
      * actually started them when that chunk is loaded. The fail-closed policy for an unresolved
@@ -1129,6 +1228,7 @@ public final class ChunkSmoothing {
                 int oz = ChunkPos.getZ(packed);
                 ChunkAccess refChunk = loadedChunkOrNull(level, ox, oz);
                 if (refChunk == null) {
+                    noteUnresolvedReference(level, ox, oz);
                     referencedStarts.add(StructureProtection.ReferenceLookup.unresolved());
                 } else {
                     StructureStart start = refChunk.getStartForStructure(entry.getKey());
@@ -1282,6 +1382,7 @@ public final class ChunkSmoothing {
         int minY = level.getMinBuildHeight();
         int maxY = level.getMaxBuildHeight();
         if (!SmoothColumnRules.canInspectTop(center.topSolidY(), ceiling, minY, maxY)) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.CANNOT_INSPECT);
             return ColumnSweep.StepOutcome.ADVANCE;
         }
         int centerOriented = CaveTransitionMath.orient(center.topSolidY(), ceiling) + 1;
@@ -1310,13 +1411,18 @@ public final class ChunkSmoothing {
         Anchor anchor = ceiling ? Anchor.CEILING : Anchor.FLOOR;
 
         if (plan.outcome() == SmoothColumnRules.Outcome.BLOCKED || plan.outcome() == SmoothColumnRules.Outcome.UNCHANGED) {
+            noteDeep(level, center, x, z, layered == null ? ConversionLatency.DeepOutcome.NOT_LAYERABLE
+                    : plan.outcome() == SmoothColumnRules.Outcome.BLOCKED ? ConversionLatency.DeepOutcome.BLOCKED
+                    : ConversionLatency.DeepOutcome.UNCHANGED);
             return ColumnSweep.StepOutcome.ADVANCE;
         }
         if (SmoothColumnRules.layerBlocked(plan.outcome(), top.getY(), openSide.getY(), minY, maxY,
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.FLUID_OR_RANGE);
             return ColumnSweep.StepOutcome.ADVANCE;
         }
         if (!interiorNeighboursReady(level, pos, dx, dz)) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.WAITING_ON_NEIGHBOUR);
             return ColumnSweep.StepOutcome.DEFER;
         }
 
@@ -1328,11 +1434,29 @@ public final class ChunkSmoothing {
         BlockState requested = plan.outcome() == SmoothColumnRules.Outcome.DROP_TO_EMPTY
                 ? Blocks.AIR.defaultBlockState()
                 : partial(layered, plan.layers(), anchor);
-        return tickBudget.tryInteriorWrite(System.nanoTime(), () -> {
+        ColumnSweep.StepOutcome outcome = tickBudget.tryInteriorWrite(System.nanoTime(), () -> {
             BlockState before = chunk.getBlockState(destination);
             setViaChunk(level, chunk, destination, requested);
-            onWrite.accept(new AppliedWrite(destination, before, requested, chunk.getBlockState(destination)));
+            BlockState after = chunk.getBlockState(destination);
+            noteDeep(level, center, x, z, after == requested
+                    ? ConversionLatency.DeepOutcome.WRITTEN : ConversionLatency.DeepOutcome.WRITE_DID_NOT_STICK);
+            onWrite.accept(new AppliedWrite(destination, before, requested, after));
         });
+        if (outcome == ColumnSweep.StepOutcome.ABORT) {
+            noteDeep(level, center, x, z, ConversionLatency.DeepOutcome.WAITING_ON_BUDGET);
+        }
+        return outcome;
+    }
+
+    /** For {@code /smoothslopes debug latency}: what became of a natural transition below Y=-64. Counts only. */
+    private static void noteDeep(ServerLevel level, Transition center, int x, int z, ConversionLatency.DeepOutcome outcome) {
+        if (center.topSolidY() >= ConversionLatency.DEEP_Y) {
+            return;
+        }
+        ConversionLatency latency = LATENCY.get(level);
+        if (latency != null) {
+            latency.deepOutcome(outcome, x, center.topSolidY(), z);
+        }
     }
 
     private static BlockState partial(LayeredBlock layered, int layers, Anchor anchor) {
@@ -1395,6 +1519,25 @@ public final class ChunkSmoothing {
      * now reports.
      */
     private static void setViaChunk(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState newState) {
+        // Timed, and marked as running, for /smoothslopes debug latency: a slow write, or a chunk
+        // load firing during it (see noteChunkLoad), means it waited on something outside this mod.
+        long start = System.nanoTime();
+        writingLevel = level;
+        writingThread = Thread.currentThread();
+        try {
+            applyViaChunk(level, chunk, pos, newState);
+        } finally {
+            writingLevel = null;
+            writingThread = null;
+            long end = System.nanoTime();
+            ConversionLatency latency = LATENCY.get(level);
+            if (latency != null) {
+                latency.write(chunk.getPos().toLong(), pos.getY(), end, end - start);
+            }
+        }
+    }
+
+    private static void applyViaChunk(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState newState) {
         BlockState oldState = chunk.setBlockState(pos, newState, false);
         if (oldState == null) {
             return; // same early-exit Level.setBlock itself has, e.g. a position outside this chunk's loaded section range

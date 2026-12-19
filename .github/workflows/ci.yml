@@ -84,7 +84,8 @@ jobs:
   # RCON for a layered block -- the one thing that can only exist if smoothing actually ran.
   freeterraforged-acceptance:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 25 before the conversion-latency route probe, which adds up to about 4 minutes per run.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -126,6 +127,7 @@ jobs:
           path: |
             ftf-acceptance-*.log
             ftf-acceptance-result.json
+            ftf-route-*.json
             ftf-datagen.log
           if-no-files-found: warn
 
