@@ -289,4 +289,25 @@ class ConversionLatencyTest {
         assertEquals("1", v.get("unresolved_ref_starts_readable"));
         assertEquals("1", v.get("unresolved_ref_starts_not_readable"));
     }
+
+    @Test
+    void theUndergroundTimeSplitsIntoCaveScanAndInteriorWrites() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(1L, 0);
+        latency.started(1L, 100 * MS);
+        latency.visited(1L);
+        latency.surfaceDone(1L, 100 * MS);
+        latency.visited(1L);
+        latency.haloDone(1L, 3100 * MS);
+        latency.visited(1L);
+        latency.done(1L, 4100 * MS);
+        latency.worldMinY(-64);
+
+        Map<String, String> v = latency.values(5000 * MS);
+        assertEquals("3000.0", v.get("halo_scan_ms_p50"));
+        assertEquals("1000.0", v.get("interior_ms_p50"));
+        assertEquals("4000.0", v.get("underground_ms_p50"));
+        assertEquals("3", v.get("visits_per_chunk_p50"));
+        assertEquals("-64", v.get("world_min_y"));
+    }
 }
