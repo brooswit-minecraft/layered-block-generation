@@ -267,10 +267,15 @@ def route_probe(port, label, smoothing_on):
         values["phase"] = phase
         timeline.append(values)
         print(f"route[{label}] {phase} t={values['t_s']} " + " ".join(
-            f"{k}={values.get(k)}" for k in ("queued", "done", "skipped", "in_flight", "queue",
+            f"{k}={values.get(k)}" for k in ("queued", "started", "done", "skipped", "in_flight",
+                                             "in_flight_not_started", "untracked", "queue", "writes",
                                              "full_to_first_layer_ms_p50", "full_to_stable_ms_p50",
                                              "tick_gap_ms_max", "long_ticks", "findings")), flush=True)
         return values
+
+    # Whatever an earlier scan left queued is still ahead of this route's chunks (first in, first
+    # served), so record it: the route's own latency includes waiting behind it.
+    poll("baseline")
 
     legs = list(route_legs())
     for index, (ax, az, bx, bz) in enumerate(legs):
@@ -335,6 +340,10 @@ def route_comparison(on, off):
     print("route comparison (smoothing on | off):", flush=True)
     for key in keys:
         print(f"  {key}: {comparison['figures'][key]['smoothing_on']} | {comparison['figures'][key]['smoothing_off']}", flush=True)
+    # The uploaded JSON is not always reachable, so the job log carries every final figure too.
+    for result in (on, off):
+        print(f"route[{result['label']}] final raw: " + " ".join(
+            f"{k}={v}" for k, v in result["final"].items() if k not in ("t_s", "phase")), flush=True)
     return comparison
 
 
