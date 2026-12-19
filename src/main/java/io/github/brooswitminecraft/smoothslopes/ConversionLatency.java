@@ -71,7 +71,9 @@ final class ConversionLatency {
         long firstWriteNanos = -1;
         long startedNanos = -1;
         long surfaceDoneNanos = -1;
+        long haloDoneNanos = -1;
         int writes;
+        int visits;
 
         InFlight(long queuedNanos) {
             this.queuedNanos = queuedNanos;
@@ -124,6 +126,10 @@ final class ConversionLatency {
     private final Samples waitToStart = new Samples(SAMPLE_LIMIT);
     private final Samples surface = new Samples(SAMPLE_LIMIT);
     private final Samples underground = new Samples(SAMPLE_LIMIT);
+    private final Samples haloScan = new Samples(SAMPLE_LIMIT);
+    private final Samples interior = new Samples(SAMPLE_LIMIT);
+    private final Samples visitsPerChunk = new Samples(SAMPLE_LIMIT);
+    private int worldMinY = Integer.MIN_VALUE;
     private final Samples total = new Samples(SAMPLE_LIMIT);
     private final Samples writesPerChunk = new Samples(SAMPLE_LIMIT);
     private final Samples queuedToFull = new Samples(SAMPLE_LIMIT);
@@ -287,6 +293,27 @@ final class ConversionLatency {
         }
     }
 
+    /** The cave scan (halo pass) finished, so only interior writes remain (idempotent). */
+    void haloDone(long chunk, long nowNanos) {
+        InFlight entry = inFlight.get(chunk);
+        if (entry != null && entry.startedNanos >= 0 && entry.haloDoneNanos < 0) {
+            entry.haloDoneNanos = nowNanos;
+        }
+    }
+
+    /** The queue gave a started chunk one more slice of work. */
+    void visited(long chunk) {
+        InFlight entry = inFlight.get(chunk);
+        if (entry != null) {
+            entry.visits++;
+        }
+    }
+
+    /** The dimension's floor, so deep-coverage figures can be read against it. */
+    void worldMinY(int minY) {
+        worldMinY = minY;
+    }
+
     /** Smoothing finished for this chunk, or was skipped because it is turned off. */
     void done(long chunk, long nowNanos) {
         InFlight entry = inFlight.remove(chunk);
@@ -302,6 +329,10 @@ final class ConversionLatency {
         waitToStart.add(entry.startedNanos - entry.queuedNanos);
         surface.add(surfaceEnd - entry.startedNanos);
         underground.add(nowNanos - surfaceEnd);
+        long haloEnd = entry.haloDoneNanos >= 0 ? entry.haloDoneNanos : nowNanos;
+        haloScan.add(Math.max(0, haloEnd - surfaceEnd));
+        interior.add(nowNanos - haloEnd);
+        visitsPerChunk.add(entry.visits);
         total.add(nowNanos - entry.queuedNanos);
         writesPerChunk.add(entry.writes);
         long full = entry.fullNanos >= 0 ? entry.fullNanos : entry.startedNanos;
@@ -410,6 +441,10 @@ final class ConversionLatency {
         putPercentiles(out, "wait_to_start_ms", waitToStart);
         putPercentiles(out, "surface_ms", surface);
         putPercentiles(out, "underground_ms", underground);
+        putPercentiles(out, "halo_scan_ms", haloScan);
+        putPercentiles(out, "interior_ms", interior);
+        out.put("visits_per_chunk_p50", Long.toString(visitsPerChunk.percentile(50)));
+        out.put("visits_per_chunk_max", Long.toString(visitsPerChunk.percentile(100)));
         putPercentiles(out, "total_ms", total);
         out.put("writes_per_chunk_p50", Long.toString(writesPerChunk.percentile(50)));
         out.put("writes_per_chunk_max", Long.toString(writesPerChunk.percentile(100)));
@@ -427,6 +462,7 @@ final class ConversionLatency {
         out.put("slow_writes", Long.toString(slowWrites));
         out.put("loads_during_writes", Long.toString(loadsDuringWrites));
         out.put("deep_below_y", Integer.toString(DEEP_Y));
+        out.put("world_min_y", worldMinY == Integer.MIN_VALUE ? "unknown" : Integer.toString(worldMinY));
         out.put("transitions_found", Long.toString(transitionsFound));
         out.put("deep_transitions_found", Long.toString(deepTransitionsFound));
         out.put("chunks_with_deep_transitions", Integer.toString(chunksWithDeepTransitions.size()));

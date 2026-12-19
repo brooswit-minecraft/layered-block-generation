@@ -386,9 +386,14 @@ public final class ChunkSmoothing {
             levelProgress.put(pos, progress);
             latency.started(pos.toLong(), System.nanoTime());
         }
+        latency.visited(pos.toLong());
+        latency.worldMinY(level.getMinBuildHeight());
         continueChunk(level, pos, progress);
         if (progress.surfaceDone()) {
             latency.surfaceDone(pos.toLong(), System.nanoTime());
+        }
+        if (progress.surfaceDone() && progress.haloDone()) {
+            latency.haloDone(pos.toLong(), System.nanoTime());
         }
         if (progress.done()) {
             levelProgress.remove(pos);
