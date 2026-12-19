@@ -1,0 +1,13 @@
+{
+  "comment": "The exact pack from the Dec 19 FreeTerraForged report. Disposable CI worlds only; never a player's save.",
+  "minecraft": "1.21.1",
+  "neoforge": "21.1.268",
+  "github": [
+    {"name": "Layered Slopes", "repo": "brooswit-minecraft/layered-slopes", "tag": "v0.7.0"},
+    {"name": "Atmosphere", "repo": "brooswit-minecraft/dynamic-atmosphere", "tag": "v0.21.0-alpha.1"}
+  ],
+  "modrinth": [
+    {"name": "Sable", "project": "sable", "version": "2.0.5"},
+    {"name": "Flowing Fluids", "project": "flowing-fluids", "version": "1.0.8"}
+  ]
+}

@@ -322,7 +322,7 @@ def route_probe(port, label, smoothing_on):
     return result
 
 
-def route_comparison(on, off):
+def route_comparison(on, off, output='ftf-route-comparison.json'):
     keys = ["queued", "done", "skipped", "in_flight", "queued_to_full_ms_p50", "queued_to_full_ms_p95",
             "full_from_visit_only", "full_to_first_visit_ms_p50", "full_to_first_visit_ms_p95",
             "queued_to_first_layer_ms_p50", "queued_to_first_layer_ms_p95", "full_to_first_layer_ms_p50", "full_to_first_layer_ms_p95", "full_to_first_layer_ms_max",
@@ -337,7 +337,7 @@ def route_comparison(on, off):
         "seconds": {"smoothing_on": on["seconds"], "smoothing_off": off["seconds"]},
         "figures": {key: {"smoothing_on": on["final"].get(key), "smoothing_off": off["final"].get(key)} for key in keys},
     }
-    Path('ftf-route-comparison.json').write_text(json.dumps(comparison, indent=2))
+    Path(output).write_text(json.dumps(comparison, indent=2))
     print("route comparison (smoothing on | off):", flush=True)
     for key in keys:
         print(f"  {key}: {comparison['figures'][key]['smoothing_on']} | {comparison['figures'][key]['smoothing_off']}", flush=True)
