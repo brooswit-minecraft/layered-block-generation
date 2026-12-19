@@ -20,8 +20,8 @@ class ConversionLatencyTest {
         latency.fullSeen(1L, 100 * MS);
         latency.notStarted(1L, ConversionLatency.NotStarted.STRUCTURE_REFERENCE_NOT_LOADED);
         latency.started(1L, 150 * MS);
-        latency.write(1L, 400 * MS, MS);
-        latency.write(1L, 900 * MS, MS);
+        latency.write(1L, 64, 400 * MS, MS);
+        latency.write(1L, 64, 900 * MS, MS);
         latency.surfaceDone(1L, 1000 * MS);
         latency.done(1L, 3000 * MS);
 
@@ -49,7 +49,7 @@ class ConversionLatencyTest {
         latency.observeFull(128, chunk -> chunk == 5L, 100 * MS); // FULL, but the queue has not reached it
         latency.fullSeen(5L, 5000 * MS); // first queue visit, 4.9 s later
         latency.started(5L, 5000 * MS);
-        latency.write(5L, 6000 * MS, MS);
+        latency.write(5L, 64, 6000 * MS, MS);
         latency.surfaceDone(5L, 6500 * MS);
         latency.done(5L, 7000 * MS);
 
@@ -142,13 +142,13 @@ class ConversionLatencyTest {
     @Test
     void aLoadDuringOurWriteOrASlowWriteFlagsSynchronousLoads() {
         ConversionLatency latency = new ConversionLatency(0);
-        latency.write(1L, MS, MS);
+        latency.write(1L, 64, MS, MS);
         assertFalse(latency.findings().contains("sync-loads-in-writes"));
         latency.loadDuringWrite();
         assertTrue(latency.findings().contains("sync-loads-in-writes"));
 
         ConversionLatency slow = new ConversionLatency(0);
-        slow.write(1L, 0, ConversionLatency.SLOW_WRITE_NANOS);
+        slow.write(1L, 64, 0, ConversionLatency.SLOW_WRITE_NANOS);
         assertEquals("1", slow.values(0).get("slow_writes"));
         assertTrue(slow.findings().contains("sync-loads-in-writes"));
     }
@@ -211,7 +211,7 @@ class ConversionLatencyTest {
     @Test
     void writesToAChunkNotBeingTrackedStillCount() {
         ConversionLatency latency = new ConversionLatency(0);
-        latency.write(99L, MS, 2 * MS);
+        latency.write(99L, 64, MS, 2 * MS);
         Map<String, String> v = latency.values(MS);
         assertEquals("1", v.get("writes"));
         assertEquals("2.0", v.get("write_max_ms"));
@@ -247,5 +247,46 @@ class ConversionLatencyTest {
         }
         assertEquals(ConversionLatency.IN_FLIGHT_LIMIT, latency.inFlightCount());
         assertEquals("1", latency.values(0).get("untracked"));
+    }
+
+    @Test
+    void deepCoverageCountsOnlyWritesAndTransitionsBelowTheDeepLine() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(1L, 0);
+        latency.queued(2L, 0);
+        latency.write(1L, 70, MS, MS);
+        latency.write(1L, ConversionLatency.DEEP_Y, 2 * MS, MS); // exactly on the line: not deep
+        latency.write(2L, -169, 3 * MS, MS);
+        latency.write(2L, -100, 4 * MS, MS);
+        latency.ownColumnScanned(1L, 3, 0);
+        latency.ownColumnScanned(2L, 5, 2);
+
+        Map<String, String> v = latency.values(5 * MS);
+        assertEquals("2", v.get("deep_writes"));
+        assertEquals("1", v.get("chunks_with_deep_writes"));
+        assertEquals("-169", v.get("min_write_y"));
+        assertEquals("8", v.get("transitions_found"));
+        assertEquals("2", v.get("deep_transitions_found"));
+        assertEquals("1", v.get("chunks_with_deep_transitions"));
+        assertEquals("-64", v.get("deep_below_y"));
+    }
+
+    @Test
+    void noWritesReportsNoMinimumWriteHeight() {
+        assertEquals("none", new ConversionLatency(0).values(MS).get("min_write_y"));
+    }
+
+    @Test
+    void unresolvedReferencesAreSplitByWhatTheStartChunkOffers() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.unresolvedReference(ConversionLatency.UnresolvedReference.NO_HOLDER);
+        latency.unresolvedReference(ConversionLatency.UnresolvedReference.NO_HOLDER);
+        latency.unresolvedReference(ConversionLatency.UnresolvedReference.STARTS_READABLE);
+        latency.unresolvedReference(ConversionLatency.UnresolvedReference.STARTS_NOT_READABLE);
+
+        Map<String, String> v = latency.values(MS);
+        assertEquals("2", v.get("unresolved_ref_no_holder"));
+        assertEquals("1", v.get("unresolved_ref_starts_readable"));
+        assertEquals("1", v.get("unresolved_ref_starts_not_readable"));
     }
 }

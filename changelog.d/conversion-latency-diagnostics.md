@@ -11,3 +11,4 @@ bump: patch
   `latency stacks <ms>` / `stacks off` samples the server thread's stack during ticks longer than
   `<ms>` and sorts the samples into smoothing, smoothing waiting on a chunk, other chunk waits,
   terrain generation and other. Measuring only: smoothing behaves exactly as before.
+- `debug latency` now also reports deep coverage (cave transitions found and layers written below Y=-64, and the lowest write) and, for each structure reference that could not be read, whether its start chunk had no holder or a holder short of FULL whose structure-start stage was already readable.

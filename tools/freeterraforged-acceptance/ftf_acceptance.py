@@ -323,8 +323,12 @@ def route_probe(port, label, smoothing_on):
 
 
 def route_comparison(on, off, output='ftf-route-comparison.json'):
-    keys = ["queued", "done", "skipped", "in_flight", "queued_to_full_ms_p50", "queued_to_full_ms_p95",
+    keys = ["queued", "started", "done", "skipped", "in_flight", "in_flight_not_started", "chunks_with_layers",
+            "underground_ms_p50", "underground_ms_p95", "queued_to_full_ms_p50", "queued_to_full_ms_p95",
             "full_from_visit_only", "full_to_first_visit_ms_p50", "full_to_first_visit_ms_p95",
+            "retry_structure_not_loaded", "unresolved_ref_no_holder", "unresolved_ref_starts_readable",
+            "unresolved_ref_starts_not_readable", "transitions_found", "deep_transitions_found",
+            "chunks_with_deep_transitions", "deep_writes", "chunks_with_deep_writes", "min_write_y",
             "queued_to_first_layer_ms_p50", "queued_to_first_layer_ms_p95", "full_to_first_layer_ms_p50", "full_to_first_layer_ms_p95", "full_to_first_layer_ms_max",
             "full_to_stable_ms_p50", "full_to_stable_ms_p95", "full_to_stable_ms_max", "writes_per_chunk_p50",
             "ticks_budget_spent", "ticks_with_work", "tick_gap_ms_p50", "tick_gap_ms_p95", "tick_gap_ms_max",

@@ -4,10 +4,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.LongPredicate;
 
 /**
@@ -49,6 +51,16 @@ final class ConversionLatency {
 
     /** Why a queued chunk could not start smoothing on a visit. */
     enum NotStarted { OWN_CHUNK_NOT_FULL, STRUCTURE_REFERENCE_NOT_LOADED }
+
+    /**
+     * Why one structure reference could not be resolved on a visit: its start chunk has no holder
+     * at all, or has one that is not FULL, split by whether that holder's STRUCTURE_STARTS stage
+     * (where the start itself lives) can already be read without waiting.
+     */
+    enum UnresolvedReference { NO_HOLDER, STARTS_READABLE, STARTS_NOT_READABLE }
+
+    /** Writes and found cave transitions below this Y count as deep coverage. */
+    static final int DEEP_Y = -64;
 
     private static final class InFlight {
         final long queuedNanos;
@@ -150,6 +162,16 @@ final class ConversionLatency {
     private long slowWrites;
     private long loadsDuringWrites;
 
+    private long deepWrites;
+    private int minWriteY = Integer.MAX_VALUE;
+    private final Set<Long> chunksWithDeepWrites = new HashSet<>();
+    private long transitionsFound;
+    private long deepTransitionsFound;
+    private final Set<Long> chunksWithDeepTransitions = new HashSet<>();
+    private long unresolvedNoHolder;
+    private long unresolvedStartsReadable;
+    private long unresolvedStartsNotReadable;
+
     ConversionLatency(long nowNanos) {
         this.sinceNanos = nowNanos;
     }
@@ -217,6 +239,27 @@ final class ConversionLatency {
         }
     }
 
+    /**
+     * One of {@code chunk}'s own columns finished its cave scan with {@code found} transitions,
+     * {@code deep} of them below {@link #DEEP_Y}.
+     */
+    void ownColumnScanned(long chunk, int found, int deep) {
+        transitionsFound += found;
+        deepTransitionsFound += deep;
+        if (deep > 0 && chunksWithDeepTransitions.size() < IN_FLIGHT_LIMIT) {
+            chunksWithDeepTransitions.add(chunk);
+        }
+    }
+
+    /** A structure reference could not be resolved on this visit, for {@code why}. */
+    void unresolvedReference(UnresolvedReference why) {
+        switch (why) {
+            case NO_HOLDER -> unresolvedNoHolder++;
+            case STARTS_READABLE -> unresolvedStartsReadable++;
+            case STARTS_NOT_READABLE -> unresolvedStartsNotReadable++;
+        }
+    }
+
     /** A visit found the chunk not ready to start. */
     void notStarted(long chunk, NotStarted reason) {
         if (reason == NotStarted.OWN_CHUNK_NOT_FULL) {
@@ -275,9 +318,16 @@ final class ConversionLatency {
         }
     }
 
-    /** One of our block writes in {@code chunk}, finished at {@code endNanos}, took {@code nanos}. */
-    void write(long chunk, long endNanos, long nanos) {
+    /** One of our block writes at height {@code y} in {@code chunk}, finished at {@code endNanos}, took {@code nanos}. */
+    void write(long chunk, int y, long endNanos, long nanos) {
         writes++;
+        minWriteY = Math.min(minWriteY, y);
+        if (y < DEEP_Y) {
+            deepWrites++;
+            if (chunksWithDeepWrites.size() < IN_FLIGHT_LIMIT) {
+                chunksWithDeepWrites.add(chunk);
+            }
+        }
         writeNanos += nanos;
         maxWriteNanos = Math.max(maxWriteNanos, nanos);
         if (nanos >= SLOW_WRITE_NANOS) {
@@ -347,6 +397,9 @@ final class ConversionLatency {
         out.put("max_queue", Integer.toString(maxQueue));
         out.put("retry_own_not_full", Long.toString(ownNotFullRetries));
         out.put("retry_structure_not_loaded", Long.toString(structureRetries));
+        out.put("unresolved_ref_no_holder", Long.toString(unresolvedNoHolder));
+        out.put("unresolved_ref_starts_readable", Long.toString(unresolvedStartsReadable));
+        out.put("unresolved_ref_starts_not_readable", Long.toString(unresolvedStartsNotReadable));
         putPercentiles(out, "queued_to_full_ms", queuedToFull);
         out.put("full_from_visit_only", Long.toString(fullFromVisitOnly));
         putPercentiles(out, "full_to_first_visit_ms", fullToFirstVisit);
@@ -373,6 +426,13 @@ final class ConversionLatency {
         out.put("write_max_ms", millis(maxWriteNanos));
         out.put("slow_writes", Long.toString(slowWrites));
         out.put("loads_during_writes", Long.toString(loadsDuringWrites));
+        out.put("deep_below_y", Integer.toString(DEEP_Y));
+        out.put("transitions_found", Long.toString(transitionsFound));
+        out.put("deep_transitions_found", Long.toString(deepTransitionsFound));
+        out.put("chunks_with_deep_transitions", Integer.toString(chunksWithDeepTransitions.size()));
+        out.put("deep_writes", Long.toString(deepWrites));
+        out.put("chunks_with_deep_writes", Integer.toString(chunksWithDeepWrites.size()));
+        out.put("min_write_y", writes == 0 ? "none" : Integer.toString(minWriteY));
         out.put("findings", String.join(",", findings()));
         return out;
     }

@@ -923,6 +923,7 @@ public final class ChunkSmoothing {
                 yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))));
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
+            noteOwnColumnScanned(level, pos, hx, hz, outcome.finished());
             progress.haloScan = null;
             progress.haloColumn++;
         } else {
@@ -1154,6 +1155,46 @@ public final class ChunkSmoothing {
     }
 
     /**
+     * For {@code /smoothslopes debug latency}: why a referenced start chunk was not readable on this
+     * visit -- no holder at all, or a holder short of FULL, split by whether its STRUCTURE_STARTS
+     * stage can already be read without waiting. Read only; nothing here resolves the reference.
+     */
+    private static void noteUnresolvedReference(ServerLevel level, int chunkX, int chunkZ) {
+        ConversionLatency latency = LATENCY.get(level);
+        if (latency == null) {
+            return;
+        }
+        ChunkHolder holder = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
+        if (holder == null) {
+            latency.unresolvedReference(ConversionLatency.UnresolvedReference.NO_HOLDER);
+            return;
+        }
+        ChunkAccess starts = NonBlockingRead.orNullOnExceptionalCompletion(
+                () -> holder.getChunkIfPresent(ChunkStatus.STRUCTURE_STARTS));
+        latency.unresolvedReference(starts != null
+                ? ConversionLatency.UnresolvedReference.STARTS_READABLE
+                : ConversionLatency.UnresolvedReference.STARTS_NOT_READABLE);
+    }
+
+    /** For {@code /smoothslopes debug latency}: deep coverage of one of this chunk's own columns. */
+    private static void noteOwnColumnScanned(ServerLevel level, ChunkPos pos, int hx, int hz, List<Transition> found) {
+        if (hx < 1 || hx > 16 || hz < 1 || hz > 16) {
+            return; // a border column: it belongs to the neighbour, which counts it as its own
+        }
+        ConversionLatency latency = LATENCY.get(level);
+        if (latency == null) {
+            return;
+        }
+        int deep = 0;
+        for (Transition transition : found) {
+            if (transition.topSolidY() < ConversionLatency.DEEP_Y) {
+                deep++;
+            }
+        }
+        latency.ownColumnScanned(pos.toLong(), found.size(), deep);
+    }
+
+    /**
      * Bounding boxes of every structure touching this chunk: ones that start here (always resolvable,
      * no lookup needed), plus ones that merely reference this chunk, resolved from the chunk that
      * actually started them when that chunk is loaded. The fail-closed policy for an unresolved
@@ -1181,6 +1222,7 @@ public final class ChunkSmoothing {
                 int oz = ChunkPos.getZ(packed);
                 ChunkAccess refChunk = loadedChunkOrNull(level, ox, oz);
                 if (refChunk == null) {
+                    noteUnresolvedReference(level, ox, oz);
                     referencedStarts.add(StructureProtection.ReferenceLookup.unresolved());
                 } else {
                     StructureStart start = refChunk.getStartForStructure(entry.getKey());
@@ -1460,7 +1502,7 @@ public final class ChunkSmoothing {
             long end = System.nanoTime();
             ConversionLatency latency = LATENCY.get(level);
             if (latency != null) {
-                latency.write(chunk.getPos().toLong(), end, end - start);
+                latency.write(chunk.getPos().toLong(), pos.getY(), end, end - start);
             }
         }
     }
