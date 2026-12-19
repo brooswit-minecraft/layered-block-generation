@@ -78,7 +78,13 @@ def modrinth_mod(entry, minecraft, mods_dir):
         hits = get_json("/search", query=entry["name"], facets=[["categories:neoforge"], [f"versions:{minecraft}"]])
         raise RuntimeError(f"{entry['name']}: Modrinth project '{entry['project']}' not found ({error}). "
                            f"Search hits: {[(h['slug'], h['title']) for h in hits.get('hits', [])[:8]]}")
-    match = [v for v in versions if v["version_number"] == entry["version"]]
+    # Modrinth version numbers often carry a build suffix ("2.0.5+mc1.21.1"): the pack's number
+    # matches itself or itself plus a "+..." suffix, and must name exactly one version.
+    match = [v for v in versions
+             if v["version_number"] == entry["version"] or v["version_number"].startswith(entry["version"] + "+")]
+    if len(match) > 1:
+        raise RuntimeError(f"{entry['name']}: '{entry['version']}' matches several versions: "
+                           f"{[v['version_number'] for v in match]}")
     if not match:
         raise RuntimeError(f"{entry['name']}: no NeoForge {minecraft} version '{entry['version']}' on Modrinth "
                            f"project '{entry['project']}'. Available: {[v['version_number'] for v in versions[:15]]}")
