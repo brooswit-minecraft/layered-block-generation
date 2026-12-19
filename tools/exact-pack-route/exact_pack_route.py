@@ -43,6 +43,27 @@ def run_pack_server(server_dir, log_path, ready_deadline=600):
     raise RuntimeError(f"server startup timeout, see {log_path}")
 
 
+# Names that show the pack's own mods in the server log (mod ids, mixin configs, log prefixes).
+PACK_MOD_NAMES = ("sable", "flowing_fluids", "flowingfluids", "dynamicatmosphere", "layeredslopes",
+                  "smoothslopes", "freeterraforged")
+
+
+def report_loaded_mods(label, server_dir, text):
+    """Prints which jars were in mods/ and, for each pack mod, whether the server log names it,
+    with its first such line, so a run shows the extra mods really came up (NeoForge refuses to
+    start on a missing or unsupported mandatory dependency, which run_pack_server already fails on)."""
+    jars = sorted(p.name for p in (server_dir / 'mods').glob('*.jar'))
+    counts = re.findall(r'Loading (\d+) mods', text)
+    print(f"route[{label}] server up, jars in mods/: {', '.join(jars)}; "
+          f"mod count line: {counts[-1] if counts else 'none'}", flush=True)
+    lines = text.splitlines()
+    for name in PACK_MOD_NAMES:
+        hits = [line for line in lines if name in line.lower()]
+        first = hits[0].strip()[:200] if hits else ''
+        print(f"route[{label}] log mentions {name}: {len(hits)} line(s){'; first: ' + first if first else ''}",
+              flush=True)
+
+
 def main():
     server_dir = Path(sys.argv[1]).resolve()
     datapack_dir = Path(sys.argv[2]).resolve()
@@ -59,8 +80,7 @@ def main():
         log_path = workdir / f'exact-route-{label}-server.log'
         process, log = run_pack_server(server_dir, log_path)
         try:
-            mods = re.findall(r'Loading (\d+) mods', Path(log_path).read_text(errors='replace'))
-            print(f"route[{label}] server up, mods loaded: {mods[-1] if mods else 'unknown'}", flush=True)
+            report_loaded_mods(label, server_dir, Path(log_path).read_text(errors='replace'))
             routes[label] = ftf.route_probe(rcon_port, label, smoothing)
         finally:
             ftf.stop_server(process, log, rcon_port)
