@@ -130,12 +130,14 @@ public final class ChunkSmoothing {
 
     /**
      * How many steps of this chunk's work -- one surface column written ({@link #stepSurfaceColumn}),
-     * one halo Y examined ({@link #stepHaloColumn}), or one interior transition smoothed
-     * ({@link #stepInteriorColumn}) -- {@link #smooth} does per call. Each unit is one block read,
-     * one block write, or one already-found transition's write decision -- never a whole column --
-     * so this is an actual, real time bound regardless of how tall the dimension is, how
-     * transition-dense a column turns out to be, or how expensive a coinstalled mod's own
-     * block-change hook (e.g. Sable's) makes each individual write.
+     * one halo step ({@link #stepHaloColumn}), or one interior transition smoothed
+     * ({@link #stepInteriorColumn}) -- {@link #smooth} does per call. Each unit is one block write,
+     * one already-found transition's write decision, or one cave-scan step, never a whole column.
+     * A cave-scan step reads one Y, takes a whole uniform section in one go, or reads on down to
+     * the bottom of its own 16-block section while this tick's shared time budget lasts (reads
+     * only; see {@link HaloColumnScan#stepBatched}). So this stays a real time bound regardless
+     * of how tall the dimension is, how transition-dense a column turns out to be, or how
+     * expensive a coinstalled mod's own block-change hook (e.g. Sable's) makes each write.
      */
     private static final int CHUNK_STEP_BUDGET = 256;
 
