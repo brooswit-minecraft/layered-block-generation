@@ -8,3 +8,4 @@ bump: patch
   forever: the structure's footprint is read from the neighbour's first generation stage, where
   it is already final, without loading or waiting on that chunk. Structure footprints are still
   protected exactly as before; a reference whose chunk is not present at all still waits.
+- The underground cave scan's section skip now counts a section's blocks when its palette lists both solid and open states, since a freshly generated section's palette keeps its starting air. Before this, no natural underground section ever counted as solid and the skip never fired.
