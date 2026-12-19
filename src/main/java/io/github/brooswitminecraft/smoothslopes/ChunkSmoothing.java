@@ -268,7 +268,7 @@ public final class ChunkSmoothing {
         // Per-section "all solid / all open / mixed" verdicts for the halo scan's section skip (see
         // uniformRun), keyed by SectionPos. Cleared at the start of every continueChunk call, so a
         // verdict is only ever reused within the one call that read it, never across ticks.
-        final Map<Long, Byte> sectionVerdicts = new java.util.HashMap<>();
+        final Map<Long, SectionSolidity.Verdict> sectionVerdicts = new java.util.HashMap<>();
 
         // Interior-smoothing cursor (phase B, only advances once phase A is fully done): same
         // ColumnSweep discipline as surfaceWork, now ALSO guarded against Sable's forcing
@@ -949,10 +949,6 @@ public final class ChunkSmoothing {
         }
     }
 
-    private static final byte SECTION_MIXED = 0;
-    private static final byte SECTION_ALL_SOLID = 1;
-    private static final byte SECTION_ALL_OPEN = 2;
-
     /**
      * The halo scan's section skip: if the section of {@code chunk} holding {@code y} contains only
      * solid ground, or only open (non-solid) states, every Y from {@code y} down to the section's
@@ -960,62 +956,50 @@ public final class ChunkSmoothing {
      * {@code null}, and the scan examines just this Y. Deep rock is mostly whole solid sections, so
      * this is what lets a column's scan take about one step per section instead of one per Y.
      *
-     * <p>The verdict comes from the section's palette ({@code hasOnlyAir}, {@code maybeHas}), read
-     * off the same already-resolved chunk reference the per-Y reads use, so it never forces or
-     * waits on a load. A palette can still list a state no block uses any more, which only makes
-     * {@code maybeHas} say "maybe" and turns a section mixed: the scan then falls back to Y by Y,
-     * never the other way round. Solidity is {@link #isSolidGround}, the same test the per-Y read
+     * <p>The verdict comes from the section's palette ({@code hasOnlyAir}, {@code maybeHas}) and,
+     * when the palette lists both solid and open states, from a count of the blocks themselves
+     * (see {@link SectionSolidity}: a fresh section's palette keeps its starting air, so without
+     * the count no natural section ever looked solid). Both are read off the same already-resolved
+     * chunk reference the per-Y reads use, so neither forces or waits on a load. Solidity is {@link #isSolidGround}, the same test the per-Y read
      * applies, so the transitions found are exactly the ones a Y-by-Y scan would find. Verdicts are
      * cached in {@code verdicts} only for the current {@link #continueChunk} call.
      */
-    private static HaloColumnScan.Run uniformRun(ChunkAccess chunk, int y, Map<Long, Byte> verdicts, ConversionLatency probes) {
+    private static HaloColumnScan.Run uniformRun(ChunkAccess chunk, int y, Map<Long, SectionSolidity.Verdict> verdicts, ConversionLatency probes) {
         int index = chunk.getSectionIndex(y);
         if (index < 0 || index >= chunk.getSectionsCount()) {
             return null;
         }
         int sectionY = chunk.getSectionYFromSectionIndex(index);
         long key = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
-        Byte verdict = verdicts.get(key);
+        SectionSolidity.Verdict verdict = verdicts.get(key);
         if (verdict == null) {
             verdict = sectionVerdict(chunk.getSection(index));
             verdicts.put(key, verdict);
             probeSection(probes, chunk.getSection(index), verdict, sectionY);
         }
-        if (verdict == SECTION_MIXED) {
+        if (verdict == SectionSolidity.Verdict.MIXED) {
             return null;
         }
         int bottom = SectionPos.sectionToBlockCoord(sectionY);
-        return new HaloColumnScan.Run(y - bottom + 1, verdict == SECTION_ALL_SOLID);
+        return new HaloColumnScan.Run(y - bottom + 1, verdict == SectionSolidity.Verdict.ALL_SOLID);
     }
 
-    /** Measurement-branch-only: why sections come out mixed, and at what depth. */
-    private static void probeSection(ConversionLatency probes, LevelChunkSection section, byte verdict, int sectionY) {
+    /** Measurement-branch-only: section verdicts by depth band. */
+    private static void probeSection(ConversionLatency probes, LevelChunkSection section, SectionSolidity.Verdict verdict, int sectionY) {
         String band = sectionY < -4 ? "below_y_-64" : sectionY < 0 ? "y_-64_to_0" : "y_0_up";
-        probes.probe("section_" + (verdict == SECTION_MIXED ? "mixed" : verdict == SECTION_ALL_SOLID ? "solid" : "open") + "_" + band);
-        if (verdict == SECTION_MIXED) {
-            if (section.maybeHas(state -> state.isAir())) {
-                probes.probe("mixed_has_air_" + band);
-            }
-            if (section.maybeHas(state -> !state.getFluidState().isEmpty())) {
-                probes.probe("mixed_has_fluid_" + band);
-            }
-            if (section.maybeHas(state -> !state.isAir() && state.getFluidState().isEmpty() && !isSolidGround(state))) {
-                probes.probe("mixed_has_other_open_" + band);
-            }
-        }
+        probes.probe("section_" + verdict.name().toLowerCase(java.util.Locale.ROOT) + "_" + band);
     }
 
-    private static byte sectionVerdict(LevelChunkSection section) {
-        if (section.hasOnlyAir()) {
-            return SECTION_ALL_OPEN;
-        }
-        if (!section.maybeHas(state -> !isSolidGround(state))) {
-            return SECTION_ALL_SOLID;
-        }
-        if (!section.maybeHas(ChunkSmoothing::isSolidGround)) {
-            return SECTION_ALL_OPEN;
-        }
-        return SECTION_MIXED;
+    private static SectionSolidity.Verdict sectionVerdict(LevelChunkSection section) {
+        return SectionSolidity.of(section.hasOnlyAir(),
+                section.maybeHas(state -> !isSolidGround(state)),
+                section.maybeHas(ChunkSmoothing::isSolidGround),
+                () -> {
+                    int[] solidOpen = new int[2];
+                    // Counts only states some block actually uses, unlike the palette.
+                    section.getStates().count((state, n) -> solidOpen[isSolidGround(state) ? 0 : 1] += n);
+                    return new SectionSolidity.Counts(solidOpen[0], solidOpen[1]);
+                });
     }
 
     /**
