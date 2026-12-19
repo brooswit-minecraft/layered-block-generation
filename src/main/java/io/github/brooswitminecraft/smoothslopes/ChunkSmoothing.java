@@ -15,6 +15,7 @@ import io.github.brooswitminecraft.smoothslopes.UndergroundTransitionScan.Transi
 import it.unimi.dsi.fastutil.longs.LongSet;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.ServerLevel;
@@ -27,6 +28,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
@@ -263,6 +265,10 @@ public final class ChunkSmoothing {
         // interior column skip the stillLoaded recheck it also needs).
         int haloColumn;
         HaloColumnScan.State haloScan;
+        // Per-section "all solid / all open / mixed" verdicts for the halo scan's section skip (see
+        // uniformRun), keyed by SectionPos. Cleared at the start of every continueChunk call, so a
+        // verdict is only ever reused within the one call that read it, never across ticks.
+        final Map<Long, Byte> sectionVerdicts = new java.util.HashMap<>();
 
         // Interior-smoothing cursor (phase B, only advances once phase A is fully done): same
         // ColumnSweep discipline as surfaceWork, now ALSO guarded against Sable's forcing
@@ -466,6 +472,7 @@ public final class ChunkSmoothing {
         // loadedChunkOrNull already confirmed this is a LevelChunk (never any other ChunkAccess subtype).
         LevelChunk chunk = (LevelChunk) ownChunk;
         TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
+        progress.sectionVerdicts.clear();
         for (int step = 0; step < CHUNK_STEP_BUDGET && !progress.done(); step++) {
             if (!progress.surfaceDone()) {
                 if (!stepSurfaceColumn(level, chunk, pos, progress, tickBudget)) {
@@ -868,7 +875,8 @@ public final class ChunkSmoothing {
 
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos(x, progress.haloScan.y(), z);
         HaloColumnScan.StepOutcome outcome = HaloColumnScan.step(progress.haloScan, chunk != null,
-                yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))));
+                yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))),
+                yy -> uniformRun(chunk, yy, progress.sectionVerdicts));
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
             progress.haloScan = null;
@@ -876,6 +884,57 @@ public final class ChunkSmoothing {
         } else {
             progress.haloScan = outcome.next();
         }
+    }
+
+    private static final byte SECTION_MIXED = 0;
+    private static final byte SECTION_ALL_SOLID = 1;
+    private static final byte SECTION_ALL_OPEN = 2;
+
+    /**
+     * The halo scan's section skip: if the section of {@code chunk} holding {@code y} contains only
+     * solid ground, or only open (non-solid) states, every Y from {@code y} down to the section's
+     * bottom shares one solidity and {@link HaloColumnScan} consumes them in one step; otherwise
+     * {@code null}, and the scan examines just this Y. Deep rock is mostly whole solid sections, so
+     * this is what lets a column's scan take about one step per section instead of one per Y.
+     *
+     * <p>The verdict comes from the section's palette ({@code hasOnlyAir}, {@code maybeHas}), read
+     * off the same already-resolved chunk reference the per-Y reads use, so it never forces or
+     * waits on a load. A palette can still list a state no block uses any more, which only makes
+     * {@code maybeHas} say "maybe" and turns a section mixed: the scan then falls back to Y by Y,
+     * never the other way round. Solidity is {@link #isSolidGround}, the same test the per-Y read
+     * applies, so the transitions found are exactly the ones a Y-by-Y scan would find. Verdicts are
+     * cached in {@code verdicts} only for the current {@link #continueChunk} call.
+     */
+    private static HaloColumnScan.Run uniformRun(ChunkAccess chunk, int y, Map<Long, Byte> verdicts) {
+        int index = chunk.getSectionIndex(y);
+        if (index < 0 || index >= chunk.getSectionsCount()) {
+            return null;
+        }
+        int sectionY = chunk.getSectionYFromSectionIndex(index);
+        long key = SectionPos.asLong(chunk.getPos().x, sectionY, chunk.getPos().z);
+        Byte verdict = verdicts.get(key);
+        if (verdict == null) {
+            verdict = sectionVerdict(chunk.getSection(index));
+            verdicts.put(key, verdict);
+        }
+        if (verdict == SECTION_MIXED) {
+            return null;
+        }
+        int bottom = SectionPos.sectionToBlockCoord(sectionY);
+        return new HaloColumnScan.Run(y - bottom + 1, verdict == SECTION_ALL_SOLID);
+    }
+
+    private static byte sectionVerdict(LevelChunkSection section) {
+        if (section.hasOnlyAir()) {
+            return SECTION_ALL_OPEN;
+        }
+        if (!section.maybeHas(state -> !isSolidGround(state))) {
+            return SECTION_ALL_SOLID;
+        }
+        if (!section.maybeHas(ChunkSmoothing::isSolidGround)) {
+            return SECTION_ALL_OPEN;
+        }
+        return SECTION_MIXED;
     }
 
     /**
@@ -1129,6 +1188,9 @@ public final class ChunkSmoothing {
                 int oz = ChunkPos.getZ(packed);
                 ChunkAccess refChunk = loadedChunkOrNull(level, ox, oz);
                 if (refChunk == null) {
+                    refChunk = structureStartsOrNull(level, ox, oz);
+                }
+                if (refChunk == null) {
                     referencedStarts.add(StructureProtection.ReferenceLookup.unresolved());
                 } else {
                     StructureStart start = refChunk.getStartForStructure(entry.getKey());
@@ -1137,6 +1199,30 @@ public final class ChunkSmoothing {
             }
         }
         return StructureProtection.resolve(localStarts, referencedStarts);
+    }
+
+    /**
+     * A referenced structure's start chunk, read at its {@code STRUCTURE_STARTS} stage, if that
+     * stage has already finished -- for a start chunk that exists but is not FULL. Structure starts
+     * are created in that first generation stage and never replaced afterwards, so the start read
+     * here is the same {@link StructureStart} (same pieces, same per-piece X/Z boxes) a FULL read
+     * would return later; only placement-time Y adjustments of some pieces can differ, and the
+     * footprint check ({@link StructureBounds}) is X/Z only. So the reference resolves to exactly
+     * the bounds it would have resolved to, and every eligibility check stays as strict as before.
+     *
+     * <p>Fresh terrain often references starts in chunks just outside the FULL area (a start up to
+     * 8 chunks away, generated only as far as the stages its neighbours needed). Waiting for FULL
+     * there left those chunks unstarted for good, since nothing ever brings that start chunk to
+     * FULL. Non-forcing and non-waiting, exactly like {@link #loadedChunkOrNull}: a holder lookup
+     * and a {@code getNow}-style read of an already-finished stage, guarded by {@link
+     * NonBlockingRead}. A start chunk with no holder at all stays unresolved, as before.
+     */
+    static ChunkAccess structureStartsOrNull(ServerLevel level, int chunkX, int chunkZ) {
+        ChunkHolder holder = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
+        if (holder == null) {
+            return null;
+        }
+        return NonBlockingRead.orNullOnExceptionalCompletion(() -> holder.getChunkIfPresent(ChunkStatus.STRUCTURE_STARTS));
     }
 
     /**
