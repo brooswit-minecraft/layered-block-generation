@@ -189,6 +189,14 @@ final class ConversionLatency {
     private final List<String> deepWriteExamples = new ArrayList<>();
     private final Set<Long> chunksWithDeepTransitions = new HashSet<>();
     private long unresolvedNoHolder;
+    /** One line per chunk finished in this window, for comparing completion sets across runs. */
+    private final List<String> finishedChunks = new ArrayList<>();
+    private final Set<Long> finishedChunkSet = new HashSet<>();
+    /** A known position below {@link #DEEP_Y} watched as a positive control (see {@link #watch}). */
+    private boolean watching;
+    private int watchX, watchY, watchZ;
+    private DeepOutcome watchLastOutcome;
+    private boolean watchWritten;
     private long unresolvedStartsReadable;
     private long unresolvedStartsNotReadable;
 
@@ -281,9 +289,53 @@ final class ConversionLatency {
     /** The interior pass's outcome for a natural transition below {@link #DEEP_Y}. */
     void deepOutcome(DeepOutcome outcome, int x, int y, int z) {
         deepOutcomes.merge(outcome, 1L, Long::sum);
+        if (watching && x == watchX && y == watchY && z == watchZ) {
+            watchLastOutcome = outcome;
+            watchWritten |= outcome == DeepOutcome.WRITTEN;
+        }
         if (outcome == DeepOutcome.WRITTEN && deepWriteExamples.size() < DEEP_EXAMPLE_LIMIT) {
             deepWriteExamples.add(x + "," + y + "," + z);
         }
+    }
+
+    /**
+     * Watches one known position as a positive control: {@code watch_outcome} then reports whether
+     * the interior pass wrote it, and {@code watch_chunk} whether its chunk finished, so a run that
+     * shows no deep writes can be told apart from one whose control chunk never got that far.
+     */
+    void watch(int x, int y, int z) {
+        watching = true;
+        watchX = x;
+        watchY = y;
+        watchZ = z;
+        watchLastOutcome = null;
+        watchWritten = false;
+    }
+
+    /**
+     * Every chunk this window tracked, one line each: {@code done cx cz full_at_ms first_layer_ms
+     * stable_ms done_at_ms} for finished chunks (times from the window start, first layer {@code -}
+     * when the chunk wrote nothing) and {@code open cx cz started|waiting full_at_ms} for chunks
+     * still in flight ({@code full_at_ms} is {@code -} when FULL was not seen yet).
+     */
+    List<String> chunkLines() {
+        List<String> lines = new ArrayList<>(finishedChunks);
+        inFlight.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> {
+            InFlight entry = e.getValue();
+            lines.add("open " + chunkX(e.getKey()) + " " + chunkZ(e.getKey()) + " "
+                    + (entry.startedNanos >= 0 ? "started" : "waiting") + " "
+                    + (entry.fullNanos >= 0 ? Long.toString((entry.fullNanos - sinceNanos) / 1_000_000L) : "-"));
+        });
+        return lines;
+    }
+
+    /** {@link net.minecraft.world.level.ChunkPos#asLong} keeps x in the low 32 bits and z in the high. */
+    static int chunkX(long chunk) {
+        return (int) chunk;
+    }
+
+    static int chunkZ(long chunk) {
+        return (int) (chunk >>> 32);
     }
 
     /** A structure reference could not be resolved on this visit, for {@code why}. */
@@ -375,6 +427,12 @@ final class ConversionLatency {
         if (entry.firstWriteNanos >= 0) {
             fullToFirstLayer.add(entry.firstWriteNanos - full);
             queuedToFirstLayer.add(entry.firstWriteNanos - entry.queuedNanos);
+        }
+        if (finishedChunks.size() < IN_FLIGHT_LIMIT) {
+            finishedChunkSet.add(chunk);
+            finishedChunks.add("done " + chunkX(chunk) + " " + chunkZ(chunk) + " " + (full - sinceNanos) / 1_000_000L + " "
+                    + (entry.firstWriteNanos >= 0 ? Long.toString((entry.firstWriteNanos - full) / 1_000_000L) : "-") + " "
+                    + (nowNanos - full) / 1_000_000L + " " + (nowNanos - sinceNanos) / 1_000_000L);
         }
     }
 
@@ -503,6 +561,14 @@ final class ConversionLatency {
         }
         out.put("deep_transition_examples", deepTransitionExamples.isEmpty() ? "none" : String.join(";", deepTransitionExamples));
         out.put("deep_write_examples", deepWriteExamples.isEmpty() ? "none" : String.join(";", deepWriteExamples));
+        if (watching) {
+            out.put("watch_pos", watchX + "," + watchY + "," + watchZ);
+            out.put("watch_outcome", watchWritten ? "written"
+                    : watchLastOutcome == null ? "none" : watchLastOutcome.name().toLowerCase(java.util.Locale.ROOT));
+            long watchChunk = ((long) (watchX >> 4) & 0xFFFFFFFFL) | (((long) (watchZ >> 4) & 0xFFFFFFFFL) << 32);
+            out.put("watch_chunk", finishedChunkSet.contains(watchChunk) ? "done"
+                    : inFlight.containsKey(watchChunk) ? "in_flight" : "not_seen");
+        }
         out.put("findings", String.join(",", findings()));
         return out;
     }

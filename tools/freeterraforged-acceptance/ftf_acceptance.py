@@ -255,9 +255,32 @@ def route_legs():
         yield (cx * 16, z0 * 16, (cx + ROUTE_LEG_CHUNKS) * 16 - 1, (z0 + ROUTE_LEG_CHUNKS) * 16 - 1)
 
 
-def route_probe(port, label, smoothing_on):
+def chunk_times(port, label, log_path, deadline_s=30):
+    """Asks the mod to log one line per chunk this window tracked and reads them back from the
+    server log (the list does not fit one RCON reply). Each line is printed as
+    `route[label] chunk-time ...` so a comparison can be made from the job log alone."""
+    rcon('127.0.0.1', port, RCON_PASSWORD, "smoothslopes debug latency chunks")
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        text = Path(log_path).read_text(errors='replace')
+        begin = text.rfind("smoothslopes chunk-times begin")
+        if begin >= 0 and "smoothslopes chunk-times end" in text[begin:]:
+            block = text[begin:text.index("smoothslopes chunk-times end", begin)]
+            lines = [line.split("smoothslopes chunk-time ", 1)[1].strip()
+                     for line in block.splitlines() if "smoothslopes chunk-time " in line]
+            for line in lines:
+                print(f"route[{label}] chunk-time {line}", flush=True)
+            return lines
+        time.sleep(1)
+    print(f"route[{label}] chunk-time unavailable: no chunk-times block in {log_path}", flush=True)
+    return None
+
+
+def route_probe(port, label, smoothing_on, log_path=None, watch=None):
     rcon('127.0.0.1', port, RCON_PASSWORD,
          f"smoothslopes debug latency stacks {STACK_THRESHOLD_MS}", "smoothslopes debug latency reset")
+    if watch is not None:
+        rcon('127.0.0.1', port, RCON_PASSWORD, "smoothslopes debug latency watch {} {} {}".format(*watch))
     started = time.monotonic()
     timeline = []
 
@@ -304,6 +327,7 @@ def route_probe(port, label, smoothing_on):
                 settled = True
                 break
     final = poll("final")
+    chunks = chunk_times(port, label, log_path) if log_path is not None else None
     rcon('127.0.0.1', port, RCON_PASSWORD, "smoothslopes debug latency stacks off")
     for ax, az, bx, bz in legs:
         rcon('127.0.0.1', port, RCON_PASSWORD, f"forceload remove {ax} {az} {bx} {bz}")
@@ -316,6 +340,7 @@ def route_probe(port, label, smoothing_on):
         "settled": settled,
         "seconds": round(time.monotonic() - started, 1),
         "final": final,
+        "chunks": chunks,
         "timeline": timeline,
     }
     Path(f'ftf-route-{label}.json').write_text(json.dumps(result, indent=2))
@@ -332,7 +357,7 @@ def route_comparison(on, off, output='ftf-route-comparison.json'):
             "chunks_with_deep_transitions", "deep_writes", "chunks_with_deep_writes", "min_write_y",
             "deep_cannot_inspect", "deep_not_layerable", "deep_blocked", "deep_unchanged", "deep_fluid_or_range",
             "deep_waiting_on_neighbour", "deep_waiting_on_budget", "deep_written", "deep_write_did_not_stick",
-            "deep_transition_examples", "deep_write_examples",
+            "deep_transition_examples", "deep_write_examples", "watch_pos", "watch_outcome", "watch_chunk",
             "queued_to_first_layer_ms_p50", "queued_to_first_layer_ms_p95", "full_to_first_layer_ms_p50", "full_to_first_layer_ms_p95", "full_to_first_layer_ms_max",
             "full_to_stable_ms_p50", "full_to_stable_ms_p95", "full_to_stable_ms_max", "writes_per_chunk_p50",
             "ticks_budget_spent", "ticks_with_work", "tick_gap_ms_p50", "tick_gap_ms_p95", "tick_gap_ms_max",

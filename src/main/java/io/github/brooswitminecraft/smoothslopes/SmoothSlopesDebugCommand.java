@@ -1,10 +1,14 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.List;
+
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -55,6 +59,10 @@ final class SmoothSlopesDebugCommand {
                         .then(Commands.literal("latency").executes(SmoothSlopesDebugCommand::latency)
                                 .then(Commands.literal("raw").executes(SmoothSlopesDebugCommand::latencyRaw))
                                 .then(Commands.literal("reset").executes(SmoothSlopesDebugCommand::latencyReset))
+                                .then(Commands.literal("chunks").executes(SmoothSlopesDebugCommand::latencyChunks))
+                                .then(Commands.literal("watch")
+                                        .then(Commands.argument("pos", BlockPosArgument.blockPos())
+                                                .executes(SmoothSlopesDebugCommand::latencyWatch)))
                                 .then(Commands.literal("stacks")
                                         .then(Commands.literal("off").executes(SmoothSlopesDebugCommand::stacksOff))
                                         .then(Commands.argument("ms", IntegerArgumentType.integer(51, 60_000))
@@ -123,6 +131,30 @@ final class SmoothSlopesDebugCommand {
         }
         return report(context, "Started a new conversion latency window in " + level.dimension().location()
                 + "; chunks already in progress are not counted");
+    }
+
+    /**
+     * Writes one server-log line per chunk this window tracked (see {@link ConversionLatency#chunkLines}),
+     * between begin and end markers, and replies with the count only, so the list never has to fit
+     * one RCON reply.
+     */
+    private static int latencyChunks(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        ConversionLatency latency = ChunkSmoothing.latencyIfPresent(level);
+        List<String> lines = latency == null ? List.of() : latency.chunkLines();
+        SmoothSlopesMod.LOGGER.info("smoothslopes chunk-times begin " + lines.size());
+        lines.forEach(line -> SmoothSlopesMod.LOGGER.info("smoothslopes chunk-time " + line));
+        SmoothSlopesMod.LOGGER.info("smoothslopes chunk-times end");
+        context.getSource().sendSuccess(() -> Component.literal("Logged " + lines.size() + " chunk times"), false);
+        return 1;
+    }
+
+    private static int latencyWatch(CommandContext<CommandSourceStack> context) {
+        ServerLevel level = context.getSource().getLevel();
+        BlockPos pos = BlockPosArgument.getBlockPos(context, "pos");
+        ChunkSmoothing.latency(level).watch(pos.getX(), pos.getY(), pos.getZ());
+        return report(context, "Watching " + pos.getX() + "," + pos.getY() + "," + pos.getZ()
+                + " as this latency window's deep positive control");
     }
 
     private static int stacksOn(CommandContext<CommandSourceStack> context) {

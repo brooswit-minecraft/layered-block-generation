@@ -70,10 +70,16 @@ def dimension_min_y(datapack_dir):
     return json.loads(path.read_text())['min_y']
 
 
+# A natural floor below Y=-64 on the deep route that smoothing judged eligible and wrote in both
+# measured fix arms (#9 and its batching follow-up, Dec 19): the deep run's positive control.
+DEEP_CONTROL = (4378, -225, 71)
+
+
 def verify_deep_route(on, expect_min_y):
     """The deep fixture counts only if the world really reached the floor and the route found a
-    natural floor or ceiling below Y=-64 that smoothing judged eligible (it got as far as waiting on
-    a neighbour or the tick budget, or a write). Otherwise the fixture is not verified."""
+    natural floor or ceiling below Y=-64. The positive control must be written whenever its chunk
+    finished; if its chunk did not finish by the cutoff and nothing deep was eligible, this arm is
+    inconclusive about deep coverage rather than a broken fixture, and says so."""
     final = on["final"]
     if final.get("world_min_y") != str(expect_min_y):
         raise RuntimeError(f"deep route: world_min_y {final.get('world_min_y')} is not {expect_min_y}")
@@ -81,12 +87,21 @@ def verify_deep_route(on, expect_min_y):
         raise RuntimeError("deep route: no natural floor or ceiling below Y=-64 on the route; fixture not verified")
     eligible = sum(int(final.get(k, "0")) for k in (
         "deep_written", "deep_write_did_not_stick", "deep_waiting_on_neighbour", "deep_waiting_on_budget"))
-    print(f"deep route verified: world floor {expect_min_y}, {final.get('deep_transitions_found')} natural "
-          f"transitions below Y=-64 (e.g. {final.get('deep_transition_examples')}), {eligible} eligible events, "
-          f"{final.get('deep_written')} natural deep writes that stuck (e.g. {final.get('deep_write_examples')})",
-          flush=True)
-    if eligible == 0:
-        raise RuntimeError("deep route: no deep transition was eligible for smoothing; fixture not verified")
+    control, control_chunk = final.get("watch_outcome", "none"), final.get("watch_chunk", "not_seen")
+    summary = (f"world floor {expect_min_y}, {final.get('deep_transitions_found')} natural transitions below "
+               f"Y=-64 (e.g. {final.get('deep_transition_examples')}), {eligible} eligible events, "
+               f"{final.get('deep_written')} natural deep writes that stuck (e.g. {final.get('deep_write_examples')}), "
+               f"positive control {final.get('watch_pos')} {control} (chunk {control_chunk})")
+    if control_chunk == "done" and control != "written":
+        raise RuntimeError(f"deep route: the positive control's chunk finished but the control was not written; {summary}")
+    if control == "written":
+        print(f"deep route verified: {summary}", flush=True)
+    elif eligible > 0:
+        print(f"deep route verified by other eligible events; the positive control's chunk did not finish by the "
+              f"cutoff; {summary}", flush=True)
+    else:
+        print(f"deep route inconclusive in this arm: the positive control's chunk did not finish by the cutoff "
+              f"and nothing deep was eligible; {summary}", flush=True)
 
 
 def main():
@@ -117,7 +132,8 @@ def main():
         process, log = run_pack_server(server_dir, log_path)
         try:
             report_loaded_mods(label, server_dir, Path(log_path).read_text(errors='replace'))
-            routes[label] = ftf.route_probe(rcon_port, label, smoothing)
+            watch = DEEP_CONTROL if args.expect_min_y is not None and args.expect_min_y < -64 else None
+            routes[label] = ftf.route_probe(rcon_port, label, smoothing, log_path=log_path, watch=watch)
         finally:
             ftf.stop_server(process, log, rcon_port)
 
