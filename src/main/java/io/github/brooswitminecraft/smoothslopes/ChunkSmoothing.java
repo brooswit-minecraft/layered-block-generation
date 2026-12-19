@@ -481,7 +481,7 @@ public final class ChunkSmoothing {
                     break; // this column's own whole write cost doesn't fit what remains this tick; resume later, column untouched
                 }
             } else if (!progress.haloDone()) {
-                stepHaloColumn(level, pos, progress);
+                stepHaloColumn(level, pos, progress, tickBudget);
             } else {
                 if (!stepInteriorColumn(level, chunk, pos, progress, tickBudget)) {
                     break; // shared budget exhausted or all remaining transitions border-blocked
@@ -856,7 +856,7 @@ public final class ChunkSmoothing {
      * smoothed); that assumption is dropped here too, so every halo column, border or interior,
      * resolves its own chunk fresh, this same race-proof way, every step.
      */
-    private static void stepHaloColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress) {
+    private static void stepHaloColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
         int hx = progress.haloColumn / HALO_SIZE;
         int hz = progress.haloColumn % HALO_SIZE;
         int dx = hx - 1;
@@ -876,9 +876,12 @@ public final class ChunkSmoothing {
         }
 
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos(x, progress.haloScan.y(), z);
-        HaloColumnScan.StepOutcome outcome = HaloColumnScan.step(progress.haloScan, chunk != null,
+        // Reads only, through the same already-resolved chunk reference, batched within one
+        // section and charged to this tick's shared time budget (see HaloColumnScan.stepBatched).
+        HaloColumnScan.StepOutcome outcome = HaloColumnScan.stepBatched(progress.haloScan, chunk != null,
                 yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))),
-                yy -> uniformRun(chunk, yy, progress.sectionVerdicts));
+                yy -> uniformRun(chunk, yy, progress.sectionVerdicts),
+                () -> tickBudget.readTimeRemains(System.nanoTime()));
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
             progress.haloScan = null;
