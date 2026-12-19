@@ -336,4 +336,59 @@ class ConversionLatencyTest {
         assertEquals("none", v.get("deep_write_examples"));
         assertEquals("0", v.get("deep_written"));
     }
+
+    @Test
+    void chunkLinesListFinishedAndOpenChunksWithTheirCoordinates() {
+        ConversionLatency latency = new ConversionLatency(1000 * MS);
+        long finished = (3L & 0xFFFFFFFFL) | ((-2L & 0xFFFFFFFFL) << 32);
+        long started = (5L & 0xFFFFFFFFL) | ((7L & 0xFFFFFFFFL) << 32);
+        long waiting = 9L;
+        latency.queued(finished, 1000 * MS);
+        latency.fullSeen(finished, 1100 * MS);
+        latency.started(finished, 1100 * MS);
+        latency.write(finished, -100, 1400 * MS, MS);
+        latency.done(finished, 2000 * MS);
+        latency.queued(started, 1000 * MS);
+        latency.fullSeen(started, 1200 * MS);
+        latency.started(started, 1200 * MS);
+        latency.queued(waiting, 1000 * MS);
+
+        assertEquals(List.of("done 3 -2 100 300 900 1000", "open 9 0 waiting -", "open 5 7 started 200"),
+                latency.chunkLines());
+    }
+
+    @Test
+    void aFinishedChunkThatWroteNothingHasNoFirstLayerTime() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(1L, 0);
+        latency.fullSeen(1L, 10 * MS);
+        latency.started(1L, 10 * MS);
+        latency.done(1L, 50 * MS);
+        assertEquals(List.of("done 1 0 10 - 40 50"), latency.chunkLines());
+    }
+
+    @Test
+    void theWatchedControlReportsItsOutcomeAndWhetherItsChunkFinished() {
+        ConversionLatency latency = new ConversionLatency(0);
+        assertFalse(latency.values(0).containsKey("watch_outcome"), "nothing reported until a position is watched");
+        latency.watch(4378, -225, 71);
+        long chunk = (273L & 0xFFFFFFFFL) | ((4L & 0xFFFFFFFFL) << 32);
+        Map<String, String> before = latency.values(0);
+        assertEquals("4378,-225,71", before.get("watch_pos"));
+        assertEquals("none", before.get("watch_outcome"));
+        assertEquals("not_seen", before.get("watch_chunk"));
+
+        latency.queued(chunk, 0);
+        latency.started(chunk, 0);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.WAITING_ON_BUDGET, 4378, -225, 71);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.WRITTEN, 4378, -224, 71);
+        assertEquals("waiting_on_budget", latency.values(0).get("watch_outcome"), "a neighbouring write is not the control");
+        assertEquals("in_flight", latency.values(0).get("watch_chunk"));
+
+        latency.deepOutcome(ConversionLatency.DeepOutcome.WRITTEN, 4378, -225, 71);
+        latency.deepOutcome(ConversionLatency.DeepOutcome.UNCHANGED, 4378, -225, 71);
+        latency.done(chunk, 0);
+        assertEquals("written", latency.values(0).get("watch_outcome"), "written once stays written");
+        assertEquals("done", latency.values(0).get("watch_chunk"));
+    }
 }
