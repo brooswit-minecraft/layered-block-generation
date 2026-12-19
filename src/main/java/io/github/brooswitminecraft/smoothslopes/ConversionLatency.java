@@ -130,6 +130,8 @@ final class ConversionLatency {
     private final Samples interior = new Samples(SAMPLE_LIMIT);
     private final Samples visitsPerChunk = new Samples(SAMPLE_LIMIT);
     private int worldMinY = Integer.MIN_VALUE;
+    /** Measurement-branch-only probe counts, reported as probe_<key>. */
+    private final java.util.TreeMap<String, Long> probes = new java.util.TreeMap<>();
     private final Samples total = new Samples(SAMPLE_LIMIT);
     private final Samples writesPerChunk = new Samples(SAMPLE_LIMIT);
     private final Samples queuedToFull = new Samples(SAMPLE_LIMIT);
@@ -309,6 +311,11 @@ final class ConversionLatency {
         }
     }
 
+    /** Measurement-branch-only: counts one occurrence of {@code key}. */
+    void probe(String key) {
+        probes.merge(key, 1L, Long::sum);
+    }
+
     /** The dimension's floor, so deep-coverage figures can be read against it. */
     void worldMinY(int minY) {
         worldMinY = minY;
@@ -462,6 +469,7 @@ final class ConversionLatency {
         out.put("slow_writes", Long.toString(slowWrites));
         out.put("loads_during_writes", Long.toString(loadsDuringWrites));
         out.put("deep_below_y", Integer.toString(DEEP_Y));
+        probes.forEach((k, n) -> out.put("probe_" + k, Long.toString(n)));
         out.put("world_min_y", worldMinY == Integer.MIN_VALUE ? "unknown" : Integer.toString(worldMinY));
         out.put("transitions_found", Long.toString(transitionsFound));
         out.put("deep_transitions_found", Long.toString(deepTransitionsFound));

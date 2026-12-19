@@ -346,6 +346,8 @@ def route_comparison(on, off, output='ftf-route-comparison.json'):
     print("route comparison (smoothing on | off):", flush=True)
     for key in keys:
         print(f"  {key}: {comparison['figures'][key]['smoothing_on']} | {comparison['figures'][key]['smoothing_off']}", flush=True)
+    for key in sorted(k for k in on["final"] if k.startswith("probe_")):
+        print(f"  {key}: {on['final'].get(key)}", flush=True)
     # The uploaded JSON is not always reachable, so the job log carries every final figure too.
     for result in (on, off):
         print(f"route[{result['label']}] final raw: " + " ".join(

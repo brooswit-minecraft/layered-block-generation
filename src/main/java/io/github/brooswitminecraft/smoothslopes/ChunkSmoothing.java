@@ -931,9 +931,14 @@ public final class ChunkSmoothing {
         }
 
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos(x, progress.haloScan.y(), z);
+        ConversionLatency probes = latency(level);
         HaloColumnScan.StepOutcome outcome = HaloColumnScan.step(progress.haloScan, chunk != null,
                 yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))),
-                yy -> uniformRun(chunk, yy, progress.sectionVerdicts));
+                yy -> {
+                    HaloColumnScan.Run run = uniformRun(chunk, yy, progress.sectionVerdicts, probes);
+                    probes.probe(run != null && run.length() > 1 ? "halo_step_run" : "halo_step_single");
+                    return run;
+                });
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
             noteOwnColumnScanned(level, pos, hx, hz, outcome.finished());
@@ -963,7 +968,7 @@ public final class ChunkSmoothing {
      * applies, so the transitions found are exactly the ones a Y-by-Y scan would find. Verdicts are
      * cached in {@code verdicts} only for the current {@link #continueChunk} call.
      */
-    private static HaloColumnScan.Run uniformRun(ChunkAccess chunk, int y, Map<Long, Byte> verdicts) {
+    private static HaloColumnScan.Run uniformRun(ChunkAccess chunk, int y, Map<Long, Byte> verdicts, ConversionLatency probes) {
         int index = chunk.getSectionIndex(y);
         if (index < 0 || index >= chunk.getSectionsCount()) {
             return null;
@@ -974,12 +979,30 @@ public final class ChunkSmoothing {
         if (verdict == null) {
             verdict = sectionVerdict(chunk.getSection(index));
             verdicts.put(key, verdict);
+            probeSection(probes, chunk.getSection(index), verdict, sectionY);
         }
         if (verdict == SECTION_MIXED) {
             return null;
         }
         int bottom = SectionPos.sectionToBlockCoord(sectionY);
         return new HaloColumnScan.Run(y - bottom + 1, verdict == SECTION_ALL_SOLID);
+    }
+
+    /** Measurement-branch-only: why sections come out mixed, and at what depth. */
+    private static void probeSection(ConversionLatency probes, LevelChunkSection section, byte verdict, int sectionY) {
+        String band = sectionY < -4 ? "below_y_-64" : sectionY < 0 ? "y_-64_to_0" : "y_0_up";
+        probes.probe("section_" + (verdict == SECTION_MIXED ? "mixed" : verdict == SECTION_ALL_SOLID ? "solid" : "open") + "_" + band);
+        if (verdict == SECTION_MIXED) {
+            if (section.maybeHas(state -> state.isAir())) {
+                probes.probe("mixed_has_air_" + band);
+            }
+            if (section.maybeHas(state -> !state.getFluidState().isEmpty())) {
+                probes.probe("mixed_has_fluid_" + band);
+            }
+            if (section.maybeHas(state -> !state.isAir() && state.getFluidState().isEmpty() && !isSolidGround(state))) {
+                probes.probe("mixed_has_other_open_" + band);
+            }
+        }
     }
 
     private static byte sectionVerdict(LevelChunkSection section) {
