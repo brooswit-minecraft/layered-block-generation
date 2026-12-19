@@ -40,6 +40,71 @@ class ConversionLatencyTest {
     }
 
     @Test
+    void aFullChunkDelayedBeforeItsFirstVisitCountsThatWaitAfterFull() {
+        // Review on PR #8: FULL used to be stamped only when the queue first visited the chunk, so
+        // a backlog in front of an already-FULL chunk looked like generation time.
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(5L, 0);
+        latency.observeFull(128, chunk -> false, 50 * MS); // not FULL yet
+        latency.observeFull(128, chunk -> chunk == 5L, 100 * MS); // FULL, but the queue has not reached it
+        latency.fullSeen(5L, 5000 * MS); // first queue visit, 4.9 s later
+        latency.started(5L, 5000 * MS);
+        latency.write(5L, 6000 * MS, MS);
+        latency.surfaceDone(5L, 6500 * MS);
+        latency.done(5L, 7000 * MS);
+
+        Map<String, String> v = latency.values(7000 * MS);
+        assertEquals("100.0", v.get("queued_to_full_ms_p50"), "generation, not the queue wait");
+        assertEquals("4900.0", v.get("full_to_first_visit_ms_p50"));
+        assertEquals("5900.0", v.get("full_to_first_layer_ms_p50"), "includes the wait behind the queue");
+        assertEquals("6000.0", v.get("queued_to_first_layer_ms_p50"));
+        assertEquals("6900.0", v.get("full_to_stable_ms_p50"));
+        assertEquals("0", v.get("full_from_visit_only"));
+        assertTrue(latency.findings().contains("queue-wait-after-full"));
+        assertFalse(latency.findings().contains("waiting-for-chunk-readiness"));
+    }
+
+    @Test
+    void aFullTimeOnlyFromTheQueueVisitIsCountedAsSuch() {
+        ConversionLatency latency = new ConversionLatency(0);
+        latency.queued(6L, 0);
+        latency.fullSeen(6L, 300 * MS);
+        latency.started(6L, 300 * MS);
+        latency.done(6L, 400 * MS);
+        Map<String, String> v = latency.values(400 * MS);
+        assertEquals("1", v.get("full_from_visit_only"));
+        assertEquals("300.0", v.get("queued_to_full_ms_p50"));
+        assertEquals("0.0", v.get("full_to_first_visit_ms_p50"));
+    }
+
+    @Test
+    void observingFullChecksAtMostTheLimitAndKeepsTheRestForLater() {
+        ConversionLatency latency = new ConversionLatency(0);
+        for (long chunk = 1; chunk <= 5; chunk++) {
+            latency.queued(chunk, 0);
+        }
+        List<Long> checked = new java.util.ArrayList<>();
+        latency.observeFull(2, chunk -> {
+            checked.add(chunk);
+            return chunk == 1L;
+        }, 10 * MS);
+        assertEquals(List.of(1L, 2L), checked);
+        checked.clear();
+        latency.observeFull(10, chunk -> {
+            checked.add(chunk);
+            return true;
+        }, 20 * MS);
+        assertEquals(List.of(3L, 4L, 5L, 2L), checked, "chunk 1 is already FULL; chunk 2 went to the back");
+        checked.clear();
+        latency.done(3L, 30 * MS); // finished chunks drop out
+        latency.observeFull(10, chunk -> {
+            checked.add(chunk);
+            return true;
+        }, 40 * MS);
+        assertEquals(List.of(), checked);
+    }
+
+    @Test
     void aChunkThatNeverWritesHasNoFirstLayerSample() {
         ConversionLatency latency = new ConversionLatency(0);
         latency.queued(7L, 0);

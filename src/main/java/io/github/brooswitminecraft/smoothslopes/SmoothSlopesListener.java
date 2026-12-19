@@ -70,6 +70,12 @@ public final class SmoothSlopesListener {
      */
     static final int MAX_CHUNKS_INSPECTED_PER_TICK = 64;
 
+    /**
+     * How many queued chunks {@code /smoothslopes debug latency} checks for FULL per level per tick,
+     * independent of the queue (see {@link ConversionLatency#observeFull}). Measuring only.
+     */
+    static final int OBSERVE_FULL_PER_TICK = 128;
+
     private static final Map<ServerLevel, Deque<ChunkPos>> PENDING = new ConcurrentHashMap<>();
     private static final Map<ServerLevel, Set<ChunkPos>> DEFERRED = new ConcurrentHashMap<>();
 
@@ -104,6 +110,12 @@ public final class SmoothSlopesListener {
         long tickStart = System.nanoTime();
         if (latency != null) {
             latency.tickStarted(tickStart);
+            // Measuring only: notes when queued chunks become FULL whether or not the queue below
+            // reaches them this tick, so a backlog is not counted as generation time. Same
+            // non-forcing, non-waiting lookup smoothing itself uses; a bounded number per tick.
+            latency.observeFull(OBSERVE_FULL_PER_TICK,
+                    chunk -> ChunkSmoothing.loadedChunkOrNull(serverLevel, ChunkPos.getX(chunk), ChunkPos.getZ(chunk)) != null,
+                    tickStart);
         }
         Deque<ChunkPos> queue = PENDING.get(serverLevel);
         if (queue == null) {

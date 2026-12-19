@@ -324,7 +324,8 @@ def route_probe(port, label, smoothing_on):
 
 def route_comparison(on, off):
     keys = ["queued", "done", "skipped", "in_flight", "queued_to_full_ms_p50", "queued_to_full_ms_p95",
-            "full_to_first_layer_ms_p50", "full_to_first_layer_ms_p95", "full_to_first_layer_ms_max",
+            "full_from_visit_only", "full_to_first_visit_ms_p50", "full_to_first_visit_ms_p95",
+            "queued_to_first_layer_ms_p50", "queued_to_first_layer_ms_p95", "full_to_first_layer_ms_p50", "full_to_first_layer_ms_p95", "full_to_first_layer_ms_max",
             "full_to_stable_ms_p50", "full_to_stable_ms_p95", "full_to_stable_ms_max", "writes_per_chunk_p50",
             "ticks_budget_spent", "ticks_with_work", "tick_gap_ms_p50", "tick_gap_ms_p95", "tick_gap_ms_max",
             "tick_overrun_s", "handler_share_pct", "slow_writes", "loads_during_writes", "long_ticks",

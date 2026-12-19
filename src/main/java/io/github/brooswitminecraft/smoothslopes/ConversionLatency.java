@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -7,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.LongPredicate;
 
 /**
  * Measures where fresh-chunk layer conversion time goes, for {@code /smoothslopes debug latency}.
@@ -17,7 +19,9 @@ import java.util.Map;
  * <ul>
  *   <li><b>Chunk generation</b>: how fast new chunks arrive at all ({@link #queued}), and how long a
  *       queued chunk waits before smoothing can start ({@link #notStarted} says why: its own chunk
- *       not FULL yet, or a referenced structure's chunk not loaded).</li>
+ *       not FULL yet, or a referenced structure's chunk not loaded). The FULL time comes from
+ *       {@link #observeFull}, checked every tick apart from the queue, so time an already-FULL chunk
+ *       spends waiting for the queue counts as backlog, not generation.</li>
  *   <li><b>Queue backlog</b>: queue depth, the oldest chunk still waiting, how many ticks the shared
  *       per-tick write budget ran out, and how many writes each chunk needed.</li>
  *   <li><b>Synchronous loads</b>: chunk loads that fired on the server thread while one of our own
@@ -49,6 +53,9 @@ final class ConversionLatency {
     private static final class InFlight {
         final long queuedNanos;
         long fullNanos = -1;
+        /** Whether {@link #fullNanos} came from {@link #observeFull}, independent of queue service. */
+        boolean fullObserved;
+        long firstVisitNanos = -1;
         long firstWriteNanos = -1;
         long startedNanos = -1;
         long surfaceDoneNanos = -1;
@@ -110,6 +117,11 @@ final class ConversionLatency {
     private final Samples queuedToFull = new Samples(SAMPLE_LIMIT);
     private final Samples fullToFirstLayer = new Samples(SAMPLE_LIMIT);
     private final Samples fullToStable = new Samples(SAMPLE_LIMIT);
+    private final Samples fullToFirstVisit = new Samples(SAMPLE_LIMIT);
+    private final Samples queuedToFirstLayer = new Samples(SAMPLE_LIMIT);
+    /** Tracked chunks whose FULL time is not known yet, checked a bounded number per tick. */
+    private final ArrayDeque<Long> awaitingFull = new ArrayDeque<>();
+    private long fullFromVisitOnly;
 
     private final Samples tickGap = new Samples(TICK_SAMPLE_LIMIT);
     private final Samples handler = new Samples(TICK_SAMPLE_LIMIT);
@@ -157,15 +169,50 @@ final class ConversionLatency {
             return;
         }
         inFlight.put(chunk, new InFlight(nowNanos));
+        awaitingFull.add(chunk);
     }
 
     /**
-     * A visit found the chunk's own chunk generation-FULL (idempotent: the first time counts). The
-     * route timings start here, so time spent generating is kept apart from time spent converting.
+     * Checks up to {@code limit} tracked chunks whose FULL time is still unknown, oldest first, and
+     * records {@code nowNanos} for each that {@code isFull} reports FULL. Called every tick from the
+     * listener whether or not the smoothing queue reaches those chunks, so a chunk that is already
+     * FULL but waiting behind the queue has that wait counted after FULL, not as generation time.
+     * {@code isFull} must not force or wait on a load. Chunks not FULL yet go to the back.
+     */
+    void observeFull(int limit, LongPredicate isFull, long nowNanos) {
+        int checked = 0;
+        int pending = awaitingFull.size();
+        while (checked < limit && pending-- > 0) {
+            Long chunk = awaitingFull.poll();
+            InFlight entry = inFlight.get(chunk);
+            if (entry == null || entry.fullNanos >= 0) {
+                continue; // finished, or its FULL time is already known
+            }
+            checked++;
+            if (isFull.test(chunk)) {
+                entry.fullNanos = nowNanos;
+                entry.fullObserved = true;
+            } else {
+                awaitingFull.add(chunk);
+            }
+        }
+    }
+
+    /**
+     * The smoothing queue's first visit that found this chunk generation-FULL (idempotent). The FULL
+     * time normally comes earlier from {@link #observeFull}; this is only the fallback when no
+     * observation landed first, and such chunks are counted as {@code full_from_visit_only}, since
+     * their {@code queued_to_full} then includes any wait behind the queue.
      */
     void fullSeen(long chunk, long nowNanos) {
         InFlight entry = inFlight.get(chunk);
-        if (entry != null && entry.fullNanos < 0) {
+        if (entry == null) {
+            return;
+        }
+        if (entry.firstVisitNanos < 0) {
+            entry.firstVisitNanos = nowNanos;
+        }
+        if (entry.fullNanos < 0) {
             entry.fullNanos = nowNanos;
         }
     }
@@ -215,10 +262,16 @@ final class ConversionLatency {
         total.add(nowNanos - entry.queuedNanos);
         writesPerChunk.add(entry.writes);
         long full = entry.fullNanos >= 0 ? entry.fullNanos : entry.startedNanos;
+        if (!entry.fullObserved) {
+            fullFromVisitOnly++;
+        }
         queuedToFull.add(full - entry.queuedNanos);
         fullToStable.add(nowNanos - full);
+        long firstVisit = entry.firstVisitNanos >= 0 ? entry.firstVisitNanos : entry.startedNanos;
+        fullToFirstVisit.add(Math.max(0, firstVisit - full));
         if (entry.firstWriteNanos >= 0) {
             fullToFirstLayer.add(entry.firstWriteNanos - full);
+            queuedToFirstLayer.add(entry.firstWriteNanos - entry.queuedNanos);
         }
     }
 
@@ -295,7 +348,10 @@ final class ConversionLatency {
         out.put("retry_own_not_full", Long.toString(ownNotFullRetries));
         out.put("retry_structure_not_loaded", Long.toString(structureRetries));
         putPercentiles(out, "queued_to_full_ms", queuedToFull);
+        out.put("full_from_visit_only", Long.toString(fullFromVisitOnly));
+        putPercentiles(out, "full_to_first_visit_ms", fullToFirstVisit);
         putPercentiles(out, "full_to_first_layer_ms", fullToFirstLayer);
+        putPercentiles(out, "queued_to_first_layer_ms", queuedToFirstLayer);
         putPercentiles(out, "full_to_stable_ms", fullToStable);
         out.put("chunks_with_layers", Integer.toString(fullToFirstLayer.size()));
         putPercentiles(out, "wait_to_start_ms", waitToStart);
@@ -339,7 +395,8 @@ final class ConversionLatency {
                 + v.get("wait_to_start_ms_p50") + "/" + v.get("wait_to_start_ms_p95") + ", surface "
                 + v.get("surface_ms_p50") + "/" + v.get("surface_ms_p95") + ", underground "
                 + v.get("underground_ms_p50") + "/" + v.get("underground_ms_p95") + ", total "
-                + v.get("total_ms_p50") + "/" + v.get("total_ms_p95") + "; from FULL to first layer "
+                + v.get("total_ms_p50") + "/" + v.get("total_ms_p95") + "; from FULL to first queue visit "
+                + v.get("full_to_first_visit_ms_p50") + "/" + v.get("full_to_first_visit_ms_p95") + ", to first layer "
                 + v.get("full_to_first_layer_ms_p50") + "/" + v.get("full_to_first_layer_ms_p95") + ", to stable "
                 + v.get("full_to_stable_ms_p50") + "/" + v.get("full_to_stable_ms_p95") + "; " + v.get("writes_per_chunk_p50")
                 + " writes per chunk (p50); write budget ran out on " + v.get("ticks_budget_spent") + " of "
@@ -358,7 +415,10 @@ final class ConversionLatency {
      *       handler time, and the 95th-percentile tick took over 100 ms.</li>
      *   <li>{@code write-budget-backlog}: the shared write budget ran out on at least 80% of ticks
      *       with queued work.</li>
-     *   <li>{@code waiting-for-chunk-readiness}: median wait to start exceeded median conversion.</li>
+     *   <li>{@code waiting-for-chunk-readiness}: median time from queued to FULL exceeded median
+     *       conversion (surface plus underground).</li>
+     *   <li>{@code queue-wait-after-full}: median time from FULL to the queue's first visit exceeded
+     *       median conversion, so already-FULL chunks waited behind other queued work.</li>
      * </ul>
      * {@code none} when no threshold is met.
      */
@@ -373,8 +433,12 @@ final class ConversionLatency {
         if (ticksWithWork > 0 && ticksBudgetSpent * 5 >= ticksWithWork * 4) {
             found.add("write-budget-backlog");
         }
-        if (finishedCount > 0 && waitToStart.percentile(50) > surface.percentile(50) + underground.percentile(50)) {
+        long conversion = surface.percentile(50) + underground.percentile(50);
+        if (finishedCount > 0 && queuedToFull.percentile(50) > conversion) {
             found.add("waiting-for-chunk-readiness");
+        }
+        if (finishedCount > 0 && fullToFirstVisit.percentile(50) > conversion) {
+            found.add("queue-wait-after-full");
         }
         if (found.isEmpty()) {
             found.add("none");
