@@ -14,7 +14,7 @@ import net.minecraft.world.level.block.Blocks;
  * Pairs each vanilla base block that can naturally generate at the surface with its layered
  * variant, so {@link ChunkSmoothing} knows which columns have a layered form to smooth into.
  * Worldgen-only, and deliberately narrower than Dynamic Terrain's own {@code LayeredMaterials}
- * (which this mod must not depend on, per the Smooth-Slopes-runs-without-Dynamic-Terrain
+ * (which this mod must not depend on, per the Layered-Block-Generation-runs-without-Dynamic-Terrain
  * boundary): no slab, group or disturbance mappings, since those only matter to the manual
  * grading tool and erosion, which stay in Dynamic Terrain. The base-block set mirrors Dynamic
  * Terrain's own registrations exactly, so nothing that was smoothable before this split stops
@@ -67,7 +67,7 @@ final class SmoothMaterials {
         register(Blocks.NETHERRACK, LayeredSlopesMod.LAYERED_NETHERRACK);
         register(Blocks.BLACKSTONE, LayeredSlopesMod.LAYERED_BLACKSTONE);
         register(Blocks.GRASS_BLOCK, LayeredSlopesMod.LAYERED_GRASS);
-        // MINECRAFT-619: End stone, now that Layered Slopes provides a layered variant (MINECRAFT-617),
+        // MINECRAFT-619: End stone, now that Layered Blocks provides a layered variant (MINECRAFT-617),
         // so End terrain (surface and underground) smooths like every other registered material.
         register(Blocks.END_STONE, LayeredSlopesMod.LAYERED_END_STONE);
         // Soil blocks with a different top layer grade into plain layered dirt: the podzol or mycelium

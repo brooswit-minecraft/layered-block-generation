@@ -28,7 +28,7 @@ class MinecraftFiveFiveSixNamingTest {
             props.load(in);
         }
         assertEquals("smoothslopes", props.getProperty("mod_id"));
-        assertEquals("Layered Slopes Smooth Terrain", props.getProperty("mod_name"));
+        assertEquals("Layered Block Generation", props.getProperty("mod_name"));
     }
 
     @Test

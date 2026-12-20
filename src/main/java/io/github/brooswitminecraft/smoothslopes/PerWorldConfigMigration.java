@@ -24,7 +24,7 @@ final class PerWorldConfigMigration {
     private PerWorldConfigMigration() {}
 
     /**
-     * @param ownOverrideExists whether this world already has its own Smooth Slopes per-world
+     * @param ownOverrideExists whether this world already has its own Layered Block Generation per-world
      *     override file (operator-authored, or already migrated on a previous start) — an
      *     existing one always wins and is never overwritten.
      * @param legacyValue Dynamic Terrain's own per-world override value for this world, or

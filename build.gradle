@@ -22,7 +22,7 @@ sourceSets.main.resources {
 }
 
 // Wroosbit review 52775: the MINECRAFT-500 FreeTerraForged acceptance fixture (and the
-// FreeTerraForged dependency it compiles against) must never reach the shipped Smooth Slopes jar
+// FreeTerraForged dependency it compiles against) must never reach the shipped Layered Block Generation jar
 // or any other run's classpath. A separate sourceSet -- not part of main's own output, and with
 // no compile-time dependency in either direction (see FreeTerraForgedPresetFixture's own class
 // doc for why it's looked up reflectively from main instead of being its own NeoForge mod) -- is
@@ -32,13 +32,13 @@ sourceSets {
 }
 
 repositories {
-    // layered-slopes is not on a maven repository; fetched from its GitHub release, pinned by
+    // Layered Blocks (layered-slopes repo) is not on a maven repository; fetched from its GitHub release, pinned by
     // version and verified by sha512, the same pattern dynamic-terrain and dynamic-vehicles use
     // for their own required cross-mod dependencies.
     mavenCentral()
 }
 
-// layered-slopes provides the LayeredBlock/LayeredSlopesMod classes SmoothSurfaceFeature consumes
+// Layered Blocks provides the LayeredBlock/LayeredSlopesMod classes SmoothSurfaceFeature consumes
 // (the registered layered-block family and LAYERED_SNOW_BLOCK). Required, not optional: this mod
 // cannot smooth anything without the real registered layered blocks, so this goes on compileOnly
 // AND runtimeOnly, and is declared "required" in neoforge.mods.toml.
@@ -67,7 +67,7 @@ tasks.register("downloadLayeredSlopes") {
 // ftfPresetData run's classpath (see the dependencies{} block below) to call its public
 // Presets/DataGenUtil API and generate its default preset's actual patch registries as a real
 // datapack (see FreeTerraForgedPresetFixture). Pinned by version and verified by sha512, same
-// download-and-verify pattern as layered-slopes above.
+// download-and-verify pattern as Layered Blocks above.
 // Captured as plain values at configuration time: the configuration cache forbids any
 // project.*/bare-property access inside doLast{} at execution time (confirmed live by this exact
 // failure: "Could not get unknown property 'minecraft_version'" when it was referenced directly
@@ -184,12 +184,12 @@ neoForge {
         }
 
         // MINECRAFT-500 / Wroosbit review 52775 finding 2+3: boots Dynamic Terrain + Layered
-        // Slopes + Smooth Slopes together, at their exact coordinated PR heads, through a real
+        // Blocks + Layered Block Generation together, at their exact coordinated PR heads, through a real
         // dedicated server (not three separate coinstalled-pairs tests). Dynamic Terrain's own
         // built jar is supplied via the dtJarPath project property (tools/paired-acceptance/
         // paired_acceptance.py passes it after building Dynamic Terrain's own checkout), added to
         // this run's own additionalRuntimeClasspathConfiguration in dependencies{} below -- the
-        // same mechanism layered-slopes' jar already relies on to be discovered as a real mod.
+        // same mechanism the Layered Blocks jar already relies on to be discovered as a real mod.
         pairedServer {
             server()
             programArgument '--nogui'
@@ -274,7 +274,7 @@ if (project.hasProperty('dtJarPath')) {
         classpathProvider.from(files(project.property('dtJarPath')))
     }
     // MINECRAFT-500 / Wroosbit review 52785 + self-review 52783: the exact coordinated set
-    // (Dynamic Terrain + Layered Slopes + Smooth Slopes) has never been booted as a CLIENT at
+    // (Dynamic Terrain + Layered Blocks + Layered Block Generation) has never been booted as a CLIENT at
     // all, only as a dedicated server -- the ticket requires both. Reuses the existing `client`
     // run (already supports --quickPlaySingleplayer via the `quickPlay` project property) rather
     // than a separate run, since nothing else about it needs to differ.
