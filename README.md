@@ -22,7 +22,7 @@ below), `CaveTransitionMath` (cave-floor/overhang-ceiling math),
 `SmoothMaterials` (a worldgen-only base-block -> layered-block lookup). It
 replaces 1-block steps on newly generated surfaces and underground cave
 floors/ceilings, in every dimension, with
-[Layered Blocks](https://github.com/brooswit-minecraft/layered-slopes)
+[Layered Blocks](https://github.com/brooswit-minecraft/layered-blocks)
 blocks, so slopes read as fractional ramps instead of staircases. **Only
 newly generated chunks are ever touched; existing chunks are never
 retroactively edited.** Manual grading, erosion, cave-ins and

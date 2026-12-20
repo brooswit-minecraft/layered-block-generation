@@ -50,7 +50,7 @@ tasks.register("downloadLayeredSlopes") {
     doLast {
         def target = layeredSlopesJar.get().asFile
         target.parentFile.mkdirs()
-        def url = "https://github.com/brooswit-minecraft/layered-slopes/releases/download/v${layeredSlopesVersion}/layeredslopes-${layeredSlopesVersion}.jar"
+        def url = "https://github.com/brooswit-minecraft/layered-blocks/releases/download/v${layeredSlopesVersion}/layeredslopes-${layeredSlopesVersion}.jar"
         new URL(url).withInputStream { input -> target.withOutputStream { it << input } }
         def digest = java.security.MessageDigest.getInstance("SHA-512")
         def actual = digest.digest(target.bytes).encodeHex().toString()
