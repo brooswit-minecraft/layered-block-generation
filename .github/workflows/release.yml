@@ -73,4 +73,4 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           gh release create "v$VERSION" "build/libs/smoothslopes-$VERSION.jar" \
-            --target "$GITHUB_SHA" --title "smooth-slopes $VERSION" --notes-file release-notes.md
+            --target "$GITHUB_SHA" --title "Layered Block Generation $VERSION" --notes-file release-notes.md

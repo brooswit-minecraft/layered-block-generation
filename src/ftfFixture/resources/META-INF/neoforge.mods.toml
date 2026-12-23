@@ -15,7 +15,7 @@ license="MIT"
 [[mods]] #mandatory
 modId="smoothslopesftffixture"
 version="1.0.0"
-displayName="Smooth Slopes FreeTerraForged Acceptance Fixture"
+displayName="Layered Block Generation FreeTerraForged Acceptance Fixture"
 description='''MINECRAFT-500 acceptance-only fixture, never shipped; see FreeTerraForgedPresetFixture's own class doc.'''
 
 [[dependencies.smoothslopesftffixture]]

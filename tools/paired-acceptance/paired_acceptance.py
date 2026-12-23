@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Disposable CI only.
 
-MINECRAFT-500 / Wroosbit review 52775, findings 2+3: the FreeTerraForged acceptance proves Smooth
-Slopes smooths terrain, but only coinstalled with Layered Slopes (+ FreeTerraForged); it never
+MINECRAFT-500 / Wroosbit review 52775, findings 2+3: the FreeTerraForged acceptance proves Layered
+Block Generation smooths terrain, but only coinstalled with Layered Blocks (+ FreeTerraForged); it never
 installs Dynamic Terrain's own exact PR head alongside it, and the existing config-migration tests
 exercise file helpers only, not NeoForge's real config load/reload lifecycle. This boots Dynamic
-Terrain + Layered Slopes + Smooth Slopes together, via Dynamic Terrain's own independently-built
+Terrain + Layered Blocks + Layered Block Generation together, via Dynamic Terrain's own independently-built
 jar (not a source dependency -- see build.gradle's pairedServer run), through three real dedicated
 server boots:
 
   1. baseline: no legacy config at all -- confirms the three coinstalled mods load and worldgen
      smoothing actually runs (vanilla terrain has natural height variation even in a small grid).
   2. global legacy disabled: config/dynamicterrain-server.toml pre-seeded with
-     worldgenSmoothing=false before first boot -- confirms Smooth Slopes' own config migrates and
+     worldgenSmoothing=false before first boot -- confirms Layered Block Generation's own config migrates and
      carries that forward (read directly off disk, not just no layered blocks generating).
   3. per-world legacy disabled, global absent: <world>/serverconfig/dynamicterrain-server.toml
      pre-seeded with worldgenSmoothing=false, no global override at all -- confirms per-world
@@ -20,8 +20,8 @@ server boots:
 
 Dynamic Terrain no longer registers any worldgen smoothing feature at all at this PR's head (the
 reviewed diff already confirmed that removal); this script's own behavioral evidence is that
-smoothing only ever happens when Smooth Slopes' own migrated config says so, which is the
-practical proof available over plain vanilla RCON that only Smooth Slopes' own runtime chunk-load
+smoothing only ever happens when Layered Block Generation's own migrated config says so, which is the
+practical proof available over plain vanilla RCON that only Layered Block Generation's own runtime chunk-load
 hook (MINECRAFT-619; no registered worldgen Feature id to enumerate at all, before or after that
 change) is what runs.
 
