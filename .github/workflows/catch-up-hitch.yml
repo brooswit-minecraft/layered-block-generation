@@ -1,0 +1,86 @@
+# Disposable measurement only, not a release gate and never on main: the matched fresh-world
+# workload for the 36-chunk catch-up hitch (tools/catch-up-hitch/hitch_probe.py) on the exact pack
+# from the Dec 19 report (NeoForge 21.1.268, FreeTerraForged 1.0.0, Sable 2.0.5, Layered Slopes
+# 0.7.0, Atmosphere 0.21.0-alpha.1, Flowing Fluids 1.0.8). Brand-new worlds on this runner only.
+#
+# Arms, all on one runner so tick times compare: main's jar with smoothing on, main's jar with
+# smoothing off, and (when the checked-out code differs from main) this branch's jar with smoothing on.
+name: catch-up-hitch
+
+on:
+  push:
+    branches: [measure-catch-up-hitch, measure-catch-up-fix]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hitch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Build this branch's jar and FreeTerraForged's deep preset datapack (floor Y=-256)
+        run: |
+          set -o pipefail
+          ./gradlew jar downloadFreeTerraForged runFtfPresetData --no-daemon 2>&1 | tee hitch-build.log
+          test -f build/ftf-preset-data/freeterraforged_deep_preset/pack.mcmeta
+          mkdir -p arms && cp "$(ls build/libs/*.jar | grep -v sources)" arms/smoothslopes-branch.jar
+
+      - name: Build main's jar (82d7a16 or newer) for the baseline arms
+        run: |
+          set -o pipefail
+          git worktree add ../baseline origin/main
+          (cd ../baseline && ./gradlew jar --no-daemon 2>&1 | tail -5)
+          cp "$(ls ../baseline/build/libs/*.jar | grep -v sources)" arms/smoothslopes-main.jar
+          echo "main is $(git rev-parse origin/main), branch is $(git rev-parse HEAD)"
+          git diff --stat origin/main HEAD -- src/main | tail -3
+
+      - name: Install the exact NeoForge server
+        run: |
+          neo=$(python3 -c "import json;print(json.load(open('tools/catch-up-hitch/pack.json'))['neoforge'])")
+          curl -fsSL -o neoforge-installer.jar \
+            "https://maven.neoforged.net/releases/net/neoforged/neoforge/${neo}/neoforge-${neo}-installer.jar"
+          mkdir -p exact-server
+          (cd exact-server && java -jar ../neoforge-installer.jar --installServer > ../hitch-installer.log 2>&1)
+          test -f exact-server/run.sh
+
+      - name: Assemble the exact pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/catch-up-hitch/fetch_pack.py tools/catch-up-hitch/pack.json exact-server/mods
+          cp build/freeterraforged/*.jar exact-server/mods/
+          ls -la exact-server/mods
+
+      - name: Run the matched workload
+        run: |
+          arms="--arm main-on:arms/smoothslopes-main.jar:on --arm main-off:arms/smoothslopes-main.jar:off"
+          if ! git diff --quiet origin/main HEAD -- src/main; then
+            arms="--arm branch-on:arms/smoothslopes-branch.jar:on $arms"
+          fi
+          nproc; free -g
+          python3 tools/catch-up-hitch/hitch_probe.py exact-server build/ftf-preset-data/freeterraforged_deep_preset $arms
+
+      - name: Preserve evidence (logs and figures only; no world files)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catch-up-hitch
+          path: |
+            pack-manifest.json
+            hitch-probe.json
+            hitch-*-server.log
+            hitch-*.jfr
+            hitch-installer.log
+          if-no-files-found: warn

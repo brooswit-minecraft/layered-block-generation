@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.smoothslopes.ftffixture;
 
+import etcodehome.freeterraforged.data.worldgen.preset.settings.Preset;
 import etcodehome.freeterraforged.data.worldgen.preset.settings.Presets;
 import etcodehome.freeterraforged.platform.DataGenUtil;
 
@@ -63,6 +64,14 @@ import net.neoforged.neoforge.data.event.GatherDataEvent;
 public final class FreeTerraForgedPresetFixture {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String PACK_NAME = "freeterraforged_default_preset";
+    /**
+     * The same default preset with the world floor moved from Y=-64 to Y=-256 (FreeTerraForged's
+     * own {@code worldDepth} setting, the same field its world settings screen edits), so the
+     * exact-pack route can measure natural underground coverage below Y=-64. The route checks the
+     * generated dimension's {@code min_y} before using it.
+     */
+    private static final String DEEP_PACK_NAME = "freeterraforged_deep_preset";
+    static final int DEEP_WORLD_DEPTH = 256;
 
     private FreeTerraForgedPresetFixture() {}
 
@@ -83,6 +92,34 @@ public final class FreeTerraForgedPresetFixture {
                 .thenApply(vanilla -> Presets.makeFTFDefault().buildPatch(vanilla));
         event.getGenerator().addProvider(true, DataGenUtil.createRegistryProvider(output, patch));
         event.getGenerator().addProvider(true, new PackMcmetaProvider(output));
+
+        PackOutput deepOutput = event.getGenerator().getPackOutput(DEEP_PACK_NAME);
+        CompletableFuture<HolderLookup.Provider> deepPatch = event.getLookupProvider()
+                .thenApply(vanilla -> deepPreset().buildPatch(vanilla));
+        // Renamed: the generator refuses two providers with the same name.
+        event.getGenerator().addProvider(true, new Named("FreeTerraForged deep preset registries",
+                DataGenUtil.createRegistryProvider(deepOutput, deepPatch)));
+        event.getGenerator().addProvider(true, new PackMcmetaProvider(deepOutput));
+    }
+
+    /** FreeTerraForged's default preset with its world floor at Y=-{@value #DEEP_WORLD_DEPTH}. */
+    static Preset deepPreset() {
+        Preset preset = Presets.makeFTFDefault().copy();
+        preset.world().properties.worldDepth = DEEP_WORLD_DEPTH;
+        return preset;
+    }
+
+    /** A provider under another name, since names must be unique within one generator. */
+    private record Named(String name, DataProvider delegate) implements DataProvider {
+        @Override
+        public CompletableFuture<?> run(CachedOutput cachedOutput) {
+            return delegate.run(cachedOutput);
+        }
+
+        @Override
+        public String getName() {
+            return name;
+        }
     }
 
     /**
@@ -101,7 +138,7 @@ public final class FreeTerraForgedPresetFixture {
 
         @Override
         public String getName() {
-            return "FreeTerraForged default preset fixture pack.mcmeta";
+            return "FreeTerraForged preset fixture pack.mcmeta: " + output.getOutputFolder().getFileName();
         }
     }
 }
