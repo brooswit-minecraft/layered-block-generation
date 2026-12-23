@@ -287,9 +287,12 @@ def coverage(server_dir, level_name):
     per_batch = []
     for origin in LOAD_BATCHES + VISIBILITY_BATCHES:
         b = {"origin": origin, "total": 0, "deep": 0, "high": 0}
-        for layers in area_layers(region_dir, origin[0], origin[1], BATCH).values():
+        for cpos, layers in sorted(area_layers(region_dir, origin[0], origin[1], BATCH).items()):
             if layers is None:
                 continue
+            if FOCUS_LATE:
+                print(f"chunkcount {cpos[0]},{cpos[1]} {layers['total']} {layers['min_y']} {layers['max_y']} "
+                      f"{layers['status']}", flush=True)
             totals["chunks_saved"] += 1
             if layers["total"]:
                 totals["chunks_with_layers"] += 1
