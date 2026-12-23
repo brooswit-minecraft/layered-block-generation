@@ -155,9 +155,11 @@ def load_phase(port, server_dir, label, log_path, workdir):
     print(f"probe[{label}] load phase: JFR on pid {pid}; /jfr start: {mc_jfr.strip()[:120]}", flush=True)
     windows = []
     polls = []
+    stalls = []
     for number, origin in enumerate(LOAD_BATCHES, start=1):
-        start_clock, start = clock_s(), time.monotonic()
+        start_clock, start, sent_wall = clock_s(), time.monotonic(), time.time()
         reply = forceload(port, origin)
+        stalls.append((sent_wall, time.time()))
         print(f"probe[{label}] batch {number} at chunk {origin}: {reply.strip()[:100]} "
               f"(command returned after {time.monotonic() - start:.2f} s)", flush=True)
         span = LOAD_GAP_S if number < len(LOAD_BATCHES) else LOAD_GAP_S + LOAD_TAIL_S
@@ -195,7 +197,7 @@ def load_phase(port, server_dir, label, log_path, workdir):
     for q in polls:
         print(f"probe[{label}] tick query batch {q['batch']} t={q['t']}s avg {q.get('avg')} p50 {q.get('p50')} "
               f"p95 {q.get('p95')} p99 {q.get('p99')}", flush=True)
-    return {"jfr": str(jfr_path), "per_batch": per_batch, "polls": polls}
+    return {"jfr": str(jfr_path), "per_batch": per_batch, "polls": polls, "stalls": stalls}
 
 
 def visibility_phase(port, server_dir, level_name, label):
@@ -246,6 +248,10 @@ def visibility_phase(port, server_dir, level_name, label):
                           for (x, z) in sorted(set(last_count) | set(first_layer) | set(first_full))},
         }
         batches.append(batch)
+        for key, (full_t, first_t, last_t, count) in batch["per_chunk"].items():
+            if first_t is not None and (full_t is None or first_t - full_t > 30):
+                print(f"probe[{label}] visibility batch {number} late chunk {key}: FULL {full_t} s, first layer "
+                      f"{first_t} s, last change {last_t} s, {count} layered blocks", flush=True)
         print(f"probe[{label}] visibility batch {number}: {batch['chunks_with_layers']}/{chunks} chunks with layers; "
               f"first layer p50/p95/max {batch['first_layer_p50_s']}/{batch['first_layer_p95_s']}/"
               f"{batch['first_layer_max_s']} s; last change p50/p95/max {batch['last_change_p50_s']}/"
@@ -339,6 +345,88 @@ def hot_frames(jfr_path, label, workdir):
             "top_self": [[name, n, share(n)] for name, n in top_self]}
 
 
+STALL_SKIP = re.compile(r"^(java[./]|jdk[./]|sun[./]|net[./]minecraft[./]util[./]thread[./]BlockableEventLoop\.|"
+                        r"net[./]minecraft[./]server[./]level[./]ServerChunkCache\$MainThreadExecutor\.)")
+
+
+def _jfr_time(value):
+    """JFR JSON timestamp -> epoch seconds."""
+    import datetime
+    text = str(value).replace('Z', '+00:00')
+    match = re.match(r"(.*T\d\d:\d\d:\d\d)(\.\d+)?(.*)", text)
+    if not match:
+        return None
+    frac = (match.group(2) or '.0')[:7]
+    return datetime.datetime.fromisoformat(match.group(1) + frac + (match.group(3) or '+00:00')).timestamp()
+
+
+def _jfr_duration(value):
+    """JFR JSON duration ("PT0.0123S", "PT1M2.5S" or nanoseconds) -> seconds."""
+    if isinstance(value, (int, float)):
+        return value / 1e9
+    match = re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?", str(value))
+    if not match:
+        return 0.0
+    h, m, sec = match.groups()
+    return int(h or 0) * 3600 + int(m or 0) * 60 + float(sec or 0)
+
+
+def stall_frames(jfr_path, label, stalls):
+    """The server thread during each catch-up stall only (forceload sent -> its RCON reply): CPU
+    samples by inclusive frame, and time spent parked or waiting by the first non-JDK caller, since
+    a thread waiting on a worker never shows up as a CPU sample."""
+    if not stalls:
+        return {}
+    lo, hi = min(a for a, _ in stalls) - 1, max(b for _, b in stalls) + 1
+    def in_stall(t):
+        return t is not None and any(a - 0.5 <= t <= b + 0.5 for a, b in stalls)
+    printed = subprocess.run(['jfr', 'print', '--json', '--stack-depth', '96', '--events',
+                              'jdk.ExecutionSample,jdk.ThreadPark,jdk.JavaMonitorWait,jdk.JavaMonitorEnter',
+                              str(jfr_path)], capture_output=True, text=True)
+    if printed.returncode != 0:
+        print(f"probe[{label}] stall jfr print failed: {printed.stderr[:800]}", flush=True)
+        return {}
+    events = json.loads(printed.stdout)["recording"]["events"]
+    stall_seconds = sum(b - a for a, b in stalls)
+    cpu_total, cpu_incl, waits, wait_chains, wait_total = 0, {}, {}, {}, 0.0
+    for event in events:
+        values = event["values"]
+        thread = (values.get("sampledThread") or values.get("eventThread") or {}).get("javaName")
+        if thread != "Server thread":
+            continue
+        start = _jfr_time(values.get("startTime"))
+        if not in_stall(start):
+            continue
+        frames = ((values.get("stackTrace") or {}).get("frames")) or []
+        names = [f"{f['method']['type']['name']}.{f['method']['name']}" for f in frames]
+        if event["type"] == "jdk.ExecutionSample":
+            cpu_total += 1
+            for name in set(names):
+                if re.search(r"smoothslopes|sable|freeterraforged|terraforged|flowing|dynamicatmosphere|"
+                             r"ServerChunkCache|ChunkMap\.|ChunkStatus|LevelLightEngine|ForceLoad|"
+                             r"Commands\.|tickServer|tickChildren|ServerLevel\.tick|managedBlock", name, re.I):
+                    cpu_incl[name] = cpu_incl.get(name, 0) + 1
+        else:
+            seconds = _jfr_duration(values.get("duration"))
+            wait_total += seconds
+            callers = [n for n in names if not STALL_SKIP.match(n)]
+            key = f"{event['type'].split('.')[-1]} <- {callers[0] if callers else '?'}"
+            waits[key] = waits.get(key, 0.0) + seconds
+            chain = " <- ".join(callers[:6]) or "?"
+            wait_chains[chain] = wait_chains.get(chain, 0.0) + seconds
+    print(f"probe[{label}] stall windows: {[round(b - a, 2) for a, b in stalls]} s (total {stall_seconds:.1f} s); "
+          f"server-thread CPU samples in them {cpu_total}; parked/waiting {wait_total:.2f} s", flush=True)
+    for name, n in sorted(cpu_incl.items(), key=lambda kv: -kv[1])[:30]:
+        print(f"probe[{label}] stall cpu {100.0 * n / max(cpu_total, 1):5.1f}% {n:5d} {name}", flush=True)
+    for key, sec in sorted(waits.items(), key=lambda kv: -kv[1])[:15]:
+        print(f"probe[{label}] stall wait {sec:7.2f} s {key}", flush=True)
+    for chain, sec in sorted(wait_chains.items(), key=lambda kv: -kv[1])[:8]:
+        print(f"probe[{label}] stall wait chain {sec:7.2f} s {chain}", flush=True)
+    return {"stall_seconds": stall_seconds, "cpu_samples": cpu_total, "wait_seconds": wait_total,
+            "cpu_inclusive": sorted(cpu_incl.items(), key=lambda kv: -kv[1])[:30],
+            "waits": sorted(waits.items(), key=lambda kv: -kv[1])[:15]}
+
+
 def run_arm(server_dir, datapack_dir, label, jar, smoothing, port, rcon_port, workdir):
     for old in (server_dir / 'mods').glob('smoothslopes-*.jar'):
         old.unlink()
@@ -365,6 +453,7 @@ def run_arm(server_dir, datapack_dir, label, jar, smoothing, port, rcon_port, wo
         ftf.stop_server(process, log, rcon_port)
     result["coverage"] = coverage(server_dir, level_name)
     result["profile"] = hot_frames(Path(result["load"]["jfr"]), label, workdir)
+    result["stall_profile"] = stall_frames(Path(result["load"]["jfr"]), label, result["load"]["stalls"])
     for row in result["load"]["per_batch"]:
         print(f"probe[{label}] load batch {row['batch']}: behind {row['behind_warnings']} warning(s), "
               f"{row['behind_ms_total']} ms total, max {row['behind_ms_max']} ms; tick p95 max "
