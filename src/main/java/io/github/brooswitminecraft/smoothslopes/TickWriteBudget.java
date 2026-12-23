@@ -40,6 +40,7 @@ package io.github.brooswitminecraft.smoothslopes;
 final class TickWriteBudget {
     private int remaining;
     private long deadlineNanos = Long.MAX_VALUE;
+    private long readDeadlineNanos = Long.MAX_VALUE;
     private boolean consumedAnyThisTick;
 
     TickWriteBudget(int total) {
@@ -50,6 +51,7 @@ final class TickWriteBudget {
     void reset(int total) {
         this.remaining = total;
         this.deadlineNanos = Long.MAX_VALUE;
+        this.readDeadlineNanos = Long.MAX_VALUE;
         this.consumedAnyThisTick = false;
     }
 
@@ -60,6 +62,7 @@ final class TickWriteBudget {
     void reset(int total, long nowNanos, long timeBudgetNanos) {
         this.remaining = total;
         this.deadlineNanos = nowNanos + timeBudgetNanos;
+        this.readDeadlineNanos = nowNanos + timeBudgetNanos / 2;
         this.consumedAnyThisTick = false;
     }
 
@@ -80,6 +83,18 @@ final class TickWriteBudget {
     }
 
     /** Charges {@code cost} writes against what remains. Callers must only call this after {@link #canAfford} confirmed it fits. */
+    /**
+     * @return whether read-only work (the cave scan) may read one more block at {@code nowNanos}.
+     *         Reads use only the first half of this tick's time window, so batched reads can never
+     *         take time the surface and underground writes need: a read stops batching as soon as
+     *         half the window has passed, however much of it the writes used. There is no "nothing
+     *         done yet" exception: a cave-scan step always reads its first block anyway, so past
+     *         this point the scan falls back to one block per step, as before batching.
+     */
+    boolean readTimeRemains(long nowNanos) {
+        return nowNanos < readDeadlineNanos;
+    }
+
     void consume(int cost) {
         remaining -= cost;
         consumedAnyThisTick = true;
