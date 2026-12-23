@@ -1,13 +1,16 @@
-package io.github.brooswitminecraft.smoothslopes;
+package io.github.brooswitminecraft.smoothslopes.qafixture;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import com.mojang.logging.LogUtils;
 
+import io.github.brooswitminecraft.smoothslopes.qafixture.mixin.ChunkSmoothingInvoker;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import org.slf4j.Logger;
 
 /**
  * Operator-only commands that drive {@link DebugBorderHold}, the live fixture for the underground
@@ -23,10 +26,12 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  *
  * Each command acts only on the dimension it runs in, and holds end when that level unloads,
  * so nothing carries over to another dimension or to the next world opened.
- * With DEBUG logging on for this package, the server log then shows each held write being
+ * With DEBUG logging on for {@code io.github.brooswitminecraft.smoothslopes}, the server log then shows each held write being
  * deferred and later applied, with the readiness of every chunk it needed.
  */
 final class SmoothSlopesDebugCommand {
+    private static final Logger LOGGER = LogUtils.getLogger();
+
     /** How many waiting transitions {@code status} lists by position. */
     private static final int STATUS_LIST_LIMIT = 5;
 
@@ -34,7 +39,7 @@ final class SmoothSlopesDebugCommand {
     }
 
     static void register(RegisterCommandsEvent event) {
-        event.getDispatcher().register(Commands.literal(SmoothSlopesMod.MODID)
+        event.getDispatcher().register(Commands.literal("smoothslopes")
                 .requires(source -> source.hasPermission(Commands.LEVEL_GAMEMASTERS))
                 .then(Commands.literal("debug")
                         .then(Commands.literal("hold")
@@ -76,11 +81,11 @@ final class SmoothSlopesDebugCommand {
     private static int status(CommandContext<CommandSourceStack> context) {
         ServerLevel level = context.getSource().getLevel();
         return report(context, level.dimension().location() + ": holding " + DebugBorderHold.describe(level) + "; "
-                + ChunkSmoothing.pendingReport(level, STATUS_LIST_LIMIT));
+                + ChunkSmoothingInvoker.pendingReport(level, STATUS_LIST_LIMIT));
     }
 
     private static int report(CommandContext<CommandSourceStack> context, String message) {
-        SmoothSlopesMod.LOGGER.info(message);
+        LOGGER.info(message);
         context.getSource().sendSuccess(() -> Component.literal(message), true);
         return 1;
     }

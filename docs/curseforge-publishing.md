@@ -9,13 +9,11 @@ Nothing starts it automatically. GitHub releases continue on their own, and none
 Layered Blocks comes first. Layered Block Generation requires it, so nothing can be sent
 until Layered Blocks has its own approved CurseForge project.
 
-## Decide first: test commands
+## Commands
 
-The jar still has test commands for operators: `/smoothslopes debug hold <x> <z>`, `debug hold all`,
-`debug release` and `debug status`. A hold stops underground smoothing at chunk borders until it is released.
-CurseForge's rules, read on December 23, 2026, don't mention such commands. Dynamic Atmosphere moved its own into
-a separate test-only mod before listing. Decide the same question here before the first `send`, and don't hide the
-commands to get past a review.
+The released mod has no commands of its own. The test commands `/smoothslopes debug hold`, `release` and `status`
+are in a separate test-only mod in `build/fixtures`, which no release step uploads. CI starts a real server with
+the built jar and checks both. Releases up to 0.5.1 still have the commands, so list a later one.
 
 ## What each run does
 

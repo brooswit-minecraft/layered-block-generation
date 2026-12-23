@@ -1,4 +1,4 @@
-package io.github.brooswitminecraft.smoothslopes;
+package io.github.brooswitminecraft.smoothslopes.qafixture;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -79,6 +79,18 @@ class DebugBorderHoldTest {
         } finally {
             DebugBorderHold.forget(nextOverworld);
         }
+    }
+
+    @Test
+    void onlyColumnsWithinTwoBlocksOfAHeldChunkWait() {
+        DebugBorderHold.hold(overworld, 5, 5);
+        assertTrue(DebugBorderHold.holdsNeighbour(overworld, 4, 5, 15, 8));
+        assertTrue(DebugBorderHold.holdsNeighbour(overworld, 4, 5, 14, 8));
+        assertFalse(DebugBorderHold.holdsNeighbour(overworld, 4, 5, 13, 8));
+        assertTrue(DebugBorderHold.holdsNeighbour(overworld, 4, 4, 15, 15), "a corner reaches the diagonal chunk");
+        assertFalse(DebugBorderHold.holdsNeighbour(overworld, 4, 4, 14, 15), "one block further in it does not");
+        assertFalse(DebugBorderHold.holdsNeighbour(overworld, 5, 5, 8, 8), "a held chunk's own inner columns go on");
+        assertFalse(DebugBorderHold.holdsNeighbour(nether, 4, 5, 15, 8));
     }
 
     @Test

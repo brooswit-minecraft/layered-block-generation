@@ -301,8 +301,9 @@ public final class ChunkSmoothing {
     }
 
     /**
-     * For {@code /smoothslopes debug status}: the level's in-progress chunks by pass and every
-     * underground write waiting right now for a neighbouring chunk. Reads only. Runs on the server
+     * A summary for diagnosis, printed by the test-only QA fixture mod: the level's in-progress
+     * chunks by pass and every underground write waiting right now for a neighbouring chunk. Reads
+     * only. Runs on the server
      * thread, like every other access to this progress.
      */
     static String pendingReport(ServerLevel level, int limit) {
@@ -692,8 +693,8 @@ public final class ChunkSmoothing {
      *         1 and 14 reach the adjacent chunk too, and a corner column also reaches the diagonal
      *         one. Never forces or waits on anything itself.
      *
-     * <p>Called by {@link #stepSurfaceColumn} for the surface pass and, through {@link
-     * #interiorNeighboursReady}, by {@link #smoothTransition} for the underground/overhang pass -- the identical guard, since both write through the same
+     * <p>Called by {@link #stepSurfaceColumn} for the surface pass and by {@link #smoothTransition}
+     * for the underground/overhang pass -- the identical guard, since both write through the same
      * {@code LevelChunk.setBlockState} path Sable's mixin wraps, and a column at a chunk edge is a
      * chunk edge regardless of which pass reaches it.
      */
@@ -709,24 +710,8 @@ public final class ChunkSmoothing {
     }
 
     /**
-     * {@link #borderNeighboursReady} for the underground pass, which also honours {@link
-     * DebugBorderHold}: an operator can hold a chunk as not ready so a live run can watch an
-     * eligible deep write wait and then land. The hold only ever adds a wait.
-     */
-    private static boolean interiorNeighboursReady(ServerLevel level, ChunkPos pos, int dx, int dz) {
-        for (SableReach.Offset offset : SableReach.chunkOffsets(dx, dz)) {
-            int chunkX = pos.x + offset.x();
-            int chunkZ = pos.z + offset.z();
-            if (DebugBorderHold.holds(level, chunkX, chunkZ) || !neighbourReadiness.ready(level, chunkX, chunkZ)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
      * For the debug log: this chunk's own readiness, then every chunk a write at {@code (dx, dz)}
-     * needs, each with Sable's two signals and whether a debug hold applies. Reads only; never
+     * needs, each with Sable's two signals. Reads only; never
      * forces or waits on anything.
      */
     private static String readinessDetail(ServerLevel level, ChunkPos pos, int dx, int dz) {
@@ -739,13 +724,12 @@ public final class ChunkSmoothing {
 
     private static String chunkReadiness(ServerLevel level, int chunkX, int chunkZ) {
         String where = chunkX + "," + chunkZ;
-        String held = DebugBorderHold.holds(level, chunkX, chunkZ) ? ", held by debug command" : "";
         ChunkHolder holder = level.getChunkSource().chunkMap.getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
         if (holder == null) {
-            return where + " not loaded" + held;
+            return where + " not loaded";
         }
         return where + " generation FULL " + (generationFull(holder) ? "yes" : "no")
-                + ", ticket FULL " + (ticketFullComplete(holder) ? "yes" : "no") + held;
+                + ", ticket FULL " + (ticketFullComplete(holder) ? "yes" : "no");
     }
 
     private static boolean generationFull(ChunkHolder holder) {
@@ -1324,7 +1308,7 @@ public final class ChunkSmoothing {
                 y -> !chunk.getFluidState(x, y, z).isEmpty())) {
             return ColumnSweep.StepOutcome.ADVANCE;
         }
-        if (!interiorNeighboursReady(level, pos, dx, dz)) {
+        if (!borderNeighboursReady(level, pos, dx, dz)) {
             return ColumnSweep.StepOutcome.DEFER;
         }
 
