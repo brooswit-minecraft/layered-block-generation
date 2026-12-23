@@ -56,8 +56,16 @@ POLL_S = 5
 CANT_KEEP_UP = re.compile(r"\[(\d\d):(\d\d):(\d\d)\].*Can't keep up!.*Running (\d+)ms or (\d+) ticks behind")
 
 
-def rcon(port, *commands):
-    return ftf.rcon('127.0.0.1', port, ftf.RCON_PASSWORD, *commands)
+def rcon(port, *commands, timeout=120):
+    """RCON with a long socket timeout: a command can sit behind a main-thread stall for many
+    seconds (the stall being measured), which the acceptance helper's 10 s timeout treats as fatal."""
+    import socket
+    original = socket.create_connection
+    socket.create_connection = lambda address, *a, **k: original(address, timeout)
+    try:
+        return ftf.rcon('127.0.0.1', port, ftf.RCON_PASSWORD, *commands)
+    finally:
+        socket.create_connection = original
 
 
 def server_java_pid(server_dir):
