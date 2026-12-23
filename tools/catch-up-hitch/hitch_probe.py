@@ -48,7 +48,7 @@ BATCH = 6  # chunks per side: 36 chunks per batch
 # Chunk origins, each well inside one region file and far from spawn and from each other, so every
 # batch is fresh terrain that no earlier batch or spawn generated.
 LOAD_BATCHES = [(200, 8), (8, 200), (-216, 8), (8, -216)]
-VISIBILITY_BATCHES = [(200, 200), (-216, -216)]
+VISIBILITY_BATCHES = [(200, 200), (-216, -216), (200, -216)]
 LOAD_GAP_S = 45
 LOAD_TAIL_S = 60
 VISIBILITY_WINDOW_S = 150
@@ -150,7 +150,8 @@ def load_phase(port, server_dir, label, log_path, workdir):
     for number, origin in enumerate(LOAD_BATCHES, start=1):
         start_clock, start = clock_s(), time.monotonic()
         reply = forceload(port, origin)
-        print(f"probe[{label}] batch {number} at chunk {origin}: {reply.strip()[:100]}", flush=True)
+        print(f"probe[{label}] batch {number} at chunk {origin}: {reply.strip()[:100]} "
+              f"(command returned after {time.monotonic() - start:.2f} s)", flush=True)
         span = LOAD_GAP_S if number < len(LOAD_BATCHES) else LOAD_GAP_S + LOAD_TAIL_S
         while time.monotonic() - start < span:
             time.sleep(POLL_S)
@@ -178,6 +179,14 @@ def load_phase(port, server_dir, label, log_path, workdir):
             "tick_avg_mean_ms": round(statistics.mean(p.get("avg", 0) for p in batch_polls), 2) if batch_polls else None,
         })
     print(f"probe[{label}] /jfr stop: {mc_stop.strip()[:160]}", flush=True)
+    for number, t0, t1 in windows:
+        for (t, ms) in warnings:
+            if t0 <= t <= t1 + 1:
+                print(f"probe[{label}] batch {number}: Can't keep up {ms} ms behind, {t - t0} s after the batch was added",
+                      flush=True)
+    for q in polls:
+        print(f"probe[{label}] tick query batch {q['batch']} t={q['t']}s avg {q.get('avg')} p50 {q.get('p50')} "
+              f"p95 {q.get('p95')} p99 {q.get('p99')}", flush=True)
     return {"jfr": str(jfr_path), "per_batch": per_batch, "polls": polls}
 
 
@@ -188,6 +197,7 @@ def visibility_phase(port, server_dir, level_name, label):
         start = time.monotonic()
         forceload(port, origin)
         first_layer = {}
+        first_full = {}
         last_change = {}
         last_count = {}
         while time.monotonic() - start < VISIBILITY_WINDOW_S:
@@ -197,6 +207,8 @@ def visibility_phase(port, server_dir, level_name, label):
             t = round(time.monotonic() - start, 1)
             for pos, layers in area_layers(region_dir, origin[0], origin[1], BATCH).items():
                 count = layers["total"] if layers else 0
+                if layers and layers["status"].endswith("full") and pos not in first_full:
+                    first_full[pos] = t
                 if count and pos not in first_layer:
                     first_layer[pos] = t
                 if count != last_count.get(pos, 0):
@@ -206,6 +218,11 @@ def visibility_phase(port, server_dir, level_name, label):
         chunks = BATCH * BATCH
         firsts = sorted(first_layer.values())
         stables = sorted(last_change[p] for p in first_layer)
+        # From the first save that shows the chunk FULL to its first and last layered change: the
+        # mod's own share of the delay, separate from generation. Same 5 s save cadence, so +-5 s.
+        full_to_first = sorted(first_layer[p] - first_full[p] for p in first_layer if p in first_full)
+        full_to_last = sorted(last_change[p] - first_full[p] for p in first_layer if p in first_full)
+        fulls = sorted(first_full.values())
         batch = {
             "batch": number, "origin": origin, "chunks": chunks,
             "chunks_with_layers": len(firsts),
@@ -213,14 +230,21 @@ def visibility_phase(port, server_dir, level_name, label):
             "first_layer_max_s": firsts[-1] if firsts else None,
             "last_change_p50_s": pct(stables, 50), "last_change_p95_s": pct(stables, 95),
             "last_change_max_s": stables[-1] if stables else None,
-            "per_chunk": {f"{x},{z}": [first_layer.get((x, z)), last_change.get((x, z)), last_count.get((x, z), 0)]
-                          for (x, z) in sorted(set(last_count) | set(first_layer))},
+            "chunks_full": len(fulls), "full_p50_s": pct(fulls, 50), "full_p95_s": pct(fulls, 95),
+            "full_to_first_p50_s": pct(full_to_first, 50), "full_to_first_p95_s": pct(full_to_first, 95),
+            "full_to_last_p50_s": pct(full_to_last, 50), "full_to_last_p95_s": pct(full_to_last, 95),
+            "per_chunk": {f"{x},{z}": [first_full.get((x, z)), first_layer.get((x, z)), last_change.get((x, z)),
+                                       last_count.get((x, z), 0)]
+                          for (x, z) in sorted(set(last_count) | set(first_layer) | set(first_full))},
         }
         batches.append(batch)
         print(f"probe[{label}] visibility batch {number}: {batch['chunks_with_layers']}/{chunks} chunks with layers; "
               f"first layer p50/p95/max {batch['first_layer_p50_s']}/{batch['first_layer_p95_s']}/"
               f"{batch['first_layer_max_s']} s; last change p50/p95/max {batch['last_change_p50_s']}/"
-              f"{batch['last_change_p95_s']}/{batch['last_change_max_s']} s", flush=True)
+              f"{batch['last_change_p95_s']}/{batch['last_change_max_s']} s; FULL in saves {batch['chunks_full']}/36 "
+              f"p50/p95 {batch['full_p50_s']}/{batch['full_p95_s']} s; FULL->first layer p50/p95 "
+              f"{batch['full_to_first_p50_s']}/{batch['full_to_first_p95_s']} s; FULL->last change p50/p95 "
+              f"{batch['full_to_last_p50_s']}/{batch['full_to_last_p95_s']} s", flush=True)
     return batches
 
 
@@ -252,12 +276,25 @@ def coverage(server_dir, level_name):
 def hot_frames(jfr_path, label, workdir):
     """Server-thread CPU samples from the JFR recording: top self frames, and inclusive shares for
     the frames that matter here (this mod, Sable, FreeTerraForged, chunk loading/lighting)."""
-    scrubbed = workdir / f"hitch-{label}-server-thread.jfr"
-    subprocess.run(['jfr', 'scrub', '--include-threads', 'Server thread', str(jfr_path), str(scrubbed)],
-                   check=True, capture_output=True)
+    summary = subprocess.run(['jfr', 'summary', str(jfr_path)], capture_output=True, text=True)
+    lines = [l for l in (summary.stdout + summary.stderr).splitlines()
+             if re.search(r"ExecutionSample|Duration|Start|Size|rror|GarbageCollection |ThreadPark ", l)]
+    print(f"probe[{label}] jfr summary of {jfr_path.name} (exists={jfr_path.exists()}):\n" + "\n".join(lines[:20]),
+          flush=True)
     printed = subprocess.run(['jfr', 'print', '--json', '--stack-depth', '96', '--events', 'jdk.ExecutionSample',
-                              str(scrubbed)], check=True, capture_output=True, text=True).stdout
-    events = json.loads(printed)["recording"]["events"]
+                              str(jfr_path)], capture_output=True, text=True)
+    if printed.returncode != 0:
+        print(f"probe[{label}] jfr print failed: {printed.stderr[:800]}", flush=True)
+        return {"samples": 0}
+    all_events = json.loads(printed.stdout)["recording"]["events"]
+    threads = {}
+    for event in all_events:
+        name = ((event["values"].get("sampledThread") or {}).get("javaName")) or "?"
+        threads[name] = threads.get(name, 0) + 1
+    print(f"probe[{label}] samples by thread (top 12): "
+          f"{sorted(threads.items(), key=lambda kv: -kv[1])[:12]}", flush=True)
+    events = [e for e in all_events
+              if ((e["values"].get("sampledThread") or {}).get("javaName")) == "Server thread"]
     self_counts, inclusive = {}, {}
     total = 0
     for event in events:
