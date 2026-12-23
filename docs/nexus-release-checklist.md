@@ -1,11 +1,21 @@
 # Nexus Mods release checklist
 
-Nexus Mods is done by hand, on its website, by the account's owner. Nothing in this repository uploads
-there. Nexus announced an official [upload API in open beta][nexus-api] in March 2026 for updating existing
-mods; it isn't used here, and using it would be a separate decision.
+The page itself is made and changed by hand, on Nexus's website, by the account's owner. New versions can be
+sent by `.github/workflows/nexus-publish.yml`, which uses Nexus's official [upload API][nexus-api]. It is off
+(`nexus_publishing=disabled`) until the steps in [publishing-setup.md](publishing-setup.md) are done. Until
+then, and whenever it isn't used, follow this list.
 
 Rules last read on December 23, 2026. Read the two linked pages again before the first upload, because new
 AI rules apply in full from January 2, 2027.
+
+## Published so far
+
+The page is [Layered Block Generation, mod 1626](https://www.nexusmods.com/minecraft/mods/1626). Add a row for each
+later upload.
+
+| Version | Nexus file | GitHub jar's SHA-256 | Checked |
+| --- | --- | --- | --- |
+| 0.6.0 | 5900 on the page, API File ID 8683440 | `90e8fd8b1216d96ce5736028c016fa8e292d49f3cfbbae92c924668922ec2834` | December 23, 2026: published by its owner with Layered Blocks as a requirement. **Not checked yet:** whether the download holds this same jar |
 
 ## Before the first page
 
@@ -64,10 +74,13 @@ Nexus requires disclosure and allows AI-made mods when the tag is right. Its [AI
 - [ ] The account's owner reads the whole page, then publishes it.
 - [ ] After the virus scan, download the file from the page and compare the jar's sha256 again.
 - [ ] Install that download and Layered Blocks on a clean NeoForge 1.21.1 server and client, and start both.
-- [ ] In a pull request, add the page's link to the README and its number to `nexus_mod_id` in
+- [x] In a pull request, add the page's link to the README and its number to `nexus_mod_id` in
       `distribution.properties`.
 
 ## Each later release
+
+The workflow sends the zip, name, description, category, changelog and required mods. It never archives the
+previous file. By hand:
 
 - [ ] Update the version, file and SHA-256 in [nexus-listing.md](nexus-listing.md).
 - [ ] Repeat "Get the exact file" and "Publish and check".

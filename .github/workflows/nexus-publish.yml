@@ -1,0 +1,222 @@
+# Sends a GitHub release to Nexus Mods as a zip holding only the release's jar. Off until
+# distribution.properties says otherwise.
+#
+# It starts when the Release workflow finishes on main, or by hand on main to check or retry one
+# version. A pull request can't start it. If that run made no release, nothing happens.
+#
+# plan has no secret and never contacts Nexus. send runs only while nexus_publishing=enabled, in the
+# `nexus` environment, and is the only job that can read its key. Every job runs the commit this run
+# started from. send stops if anything differs from what plan checked, or if main has since been switched
+# off, points elsewhere or has other publishing code.
+#
+# Nexus's own action does the upload, pinned to a reviewed commit. It always adds a version and never
+# looks for an existing one, so the step before it asks Nexus first and the step after it asks Nexus
+# what really arrived. A file can still appear after that, so each upload is also recorded as a GitHub
+# deployment. While one has no clear end, nothing more is sent to the page: see `found` below.
+# One send runs at a time for the whole page. Setup: docs/publishing-setup.md.
+name: Nexus publish
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing GitHub release, without the leading v (e.g. 1.2.3)
+        required: true
+        type: string
+      send:
+        description: Send it to Nexus. Leave off to only check the release.
+        type: boolean
+        default: false
+      found:
+        description: Only to record that an upload of this version with an unknown end never arrived. Sends nothing.
+        type: choice
+        options: [nothing, not-sent]
+        default: nothing
+
+permissions: {}
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.found == 'nothing' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      sha256: ${{ steps.plan.outputs.sha256 }}
+      plan: ${{ steps.plan.outputs.plan }}
+      send: ${{ steps.find.outputs.send == 'true' && steps.plan.outputs.enabled == 'true' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the release this run is about
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/distribution.py find
+
+      - name: Download the GitHub release
+        if: steps.find.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.find.outputs.version }}
+        run: bash scripts/download_release.sh "$VERSION" release
+
+      - name: Check the release and show what would be sent
+        id: plan
+        if: steps.find.outputs.version != ''
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
+        run: python3 scripts/nexus_release.py plan release/release.json release
+
+      - name: Refuse to send by hand while Nexus publishing is off
+        if: inputs.send && steps.plan.outputs.enabled != 'true'
+        run: |
+          echo "::error::Nothing was sent to Nexus. distribution.properties says nexus_publishing=disabled."
+          exit 1
+
+  send:
+    needs: plan
+    if: needs.plan.outputs.send == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: nexus
+    permissions:
+      contents: read
+      deployments: write
+    # For the whole page, not per version: two sends at once could leave the older one as its version.
+    concurrency:
+      group: nexus-upload
+      cancel-in-progress: false
+      queue: max
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      NEXUSMODS_API_BASE: https://api.nexusmods.com/v3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Download the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_release.sh "$VERSION" release
+
+      # The code above is the commit the plan was checked with. This looks at main as it is now, only to
+      # read it: sending must still be on, to the same place, and the publishing code must be unchanged.
+      - name: Get main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          path: main-now
+          persist-credentials: false
+
+      - name: Stop unless main still allows this
+        run: python3 scripts/distribution.py current nexus main-now
+
+      # Asked here and not in plan, because a newer release may have come out while this run waited.
+      - name: Look up earlier uploads and the newest release
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.plan.outputs.sha256 }}
+        run: |
+          python3 scripts/upload_record.py nexus check
+          python3 scripts/distribution.py newest
+
+      # Repeats every check, and stops if the page, jar, notes or code isn't what plan checked, or if an
+      # earlier upload has no clear end and Nexus doesn't list it yet.
+      - name: Ask Nexus what is there and make the zip
+        id: prepare
+        env:
+          APPROVED_PLAN: ${{ needs.plan.outputs.plan }}
+          NEWEST: ${{ steps.look.outputs.newest }}
+          RECORD: ${{ steps.look.outputs.state }}
+          UNRESOLVED: ${{ steps.look.outputs.unresolved }}
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: python3 scripts/nexus_release.py prepare release/release.json release
+
+      - name: Record earlier uploads that arrived after all
+        if: always() && steps.prepare.outputs.listed != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LISTED: ${{ steps.prepare.outputs.listed }}
+        run: python3 scripts/upload_record.py nexus resolve
+
+      - name: Record that the upload starts
+        id: start
+        if: steps.prepare.outputs.send == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.plan.outputs.sha256 }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: python3 scripts/upload_record.py nexus start
+
+      # A failure here isn't the last word: the next step asks Nexus whether the file arrived.
+      - name: Upload the zip with Nexus's action
+        id: upload
+        if: steps.start.outputs.deployment != ''
+        continue-on-error: true
+        timeout-minutes: 40
+        uses: Nexus-Mods/upload-action@63b8e77630af2d367f4c5bb27a5f5f926485d427 # main, November 23, 2026
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ steps.prepare.outputs.file_id }}
+          filename: ${{ steps.prepare.outputs.filename }}
+          version: ${{ steps.prepare.outputs.version }}
+          display_name: ${{ steps.prepare.outputs.display_name }}
+          description: ${{ steps.prepare.outputs.description }}
+          category: ${{ steps.prepare.outputs.category }}
+          update_mod_version: ${{ steps.prepare.outputs.update_mod_version }}
+          archive_existing_version: 'false'
+
+      - name: Check what arrived, then add the changelog and requirements
+        id: finish
+        env:
+          APPROVED_PLAN: ${{ needs.plan.outputs.plan }}
+          ACTION_RESULT: ${{ steps.upload.outcome }}
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: python3 scripts/nexus_release.py finish release/release.json release
+
+      - name: Record how the upload ended
+        if: always() && steps.start.outputs.deployment != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT: ${{ steps.start.outputs.deployment }}
+          OUTCOME: ${{ steps.finish.outputs.outcome }}
+          FILE_ID: ${{ steps.finish.outputs.file_id }}
+        run: python3 scripts/upload_record.py nexus finish
+
+  # Writes down that a person looked on Nexus and an unclear upload never arrived. Sends nothing, has no key.
+  settle:
+    if: github.event_name == 'workflow_dispatch' && inputs.found != 'nothing' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    # Waits for a send that is still running, so its upload isn't settled under it.
+    concurrency:
+      group: nexus-upload
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Record what is on Nexus
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          FOUND: ${{ inputs.found }}
+        run: python3 scripts/upload_record.py nexus settle
