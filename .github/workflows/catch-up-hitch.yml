@@ -72,7 +72,8 @@ jobs:
           nproc; free -g
           python3 tools/catch-up-hitch/hitch_probe.py exact-server build/ftf-preset-data/freeterraforged_deep_preset $arms
 
-      - name: Preserve evidence (logs and figures only; no world files)
+      # JFR recordings stay on the runner: they hold the process environment, and this repo is public.
+      - name: Preserve evidence (logs and figures only; no world or JFR files)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -81,6 +82,5 @@ jobs:
             pack-manifest.json
             hitch-probe.json
             hitch-*-server.log
-            hitch-*.jfr
             hitch-installer.log
           if-no-files-found: warn
