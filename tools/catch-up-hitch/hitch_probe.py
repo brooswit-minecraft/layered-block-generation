@@ -52,6 +52,13 @@ VISIBILITY_BATCHES = [(200, 200), (-216, -216), (200, -216)]
 LOAD_GAP_S = 45
 LOAD_TAIL_S = 60
 VISIBILITY_WINDOW_S = 150
+# HITCH_FOCUS=late: skip the load phase, run only the first two visibility batches with a longer
+# window, and poll /smoothslopes debug status, to trace the coastal chunks whose first layers
+# arrive ~135 s after FULL.
+FOCUS_LATE = os.environ.get("HITCH_FOCUS") == "late"
+if FOCUS_LATE:
+    VISIBILITY_BATCHES = VISIBILITY_BATCHES[:2]
+    VISIBILITY_WINDOW_S = 260
 POLL_S = 5
 CANT_KEEP_UP = re.compile(r"\[(\d\d):(\d\d):(\d\d)\].*Can't keep up!.*Running (\d+)ms or (\d+) ticks behind")
 
@@ -215,6 +222,9 @@ def visibility_phase(port, server_dir, level_name, label):
             rcon(port, "save-all")
             time.sleep(1)
             t = round(time.monotonic() - start, 1)
+            if FOCUS_LATE:
+                status = rcon(port, "smoothslopes debug status")[0].strip().replace("\n", " | ")
+                print(f"probe[{label}] visibility batch {number} t={t}s status: {status[:600]}", flush=True)
             for pos, layers in area_layers(region_dir, origin[0], origin[1], BATCH).items():
                 count = layers["total"] if layers else 0
                 if layers and layers["status"].endswith("full") and pos not in first_full:
@@ -444,7 +454,8 @@ def run_arm(server_dir, datapack_dir, label, jar, smoothing, port, rcon_port, wo
         time.sleep(30)
         idle = behind_warnings(log_path)
         result["startup_behind_ms_total"] = sum(ms for _, ms in idle)
-        result["load"] = load_phase(rcon_port, server_dir, label, log_path, workdir)
+        result["load"] = ({"jfr": "", "per_batch": [], "polls": [], "stalls": []} if FOCUS_LATE
+                          else load_phase(rcon_port, server_dir, label, log_path, workdir))
         result["visibility"] = visibility_phase(rcon_port, server_dir, level_name, label)
         time.sleep(60)
         rcon(rcon_port, "save-all flush")
@@ -452,8 +463,9 @@ def run_arm(server_dir, datapack_dir, label, jar, smoothing, port, rcon_port, wo
     finally:
         ftf.stop_server(process, log, rcon_port)
     result["coverage"] = coverage(server_dir, level_name)
-    result["profile"] = hot_frames(Path(result["load"]["jfr"]), label, workdir)
-    result["stall_profile"] = stall_frames(Path(result["load"]["jfr"]), label, result["load"]["stalls"])
+    if not FOCUS_LATE:
+        result["profile"] = hot_frames(Path(result["load"]["jfr"]), label, workdir)
+        result["stall_profile"] = stall_frames(Path(result["load"]["jfr"]), label, result["load"]["stalls"])
     for row in result["load"]["per_batch"]:
         print(f"probe[{label}] load batch {row['batch']}: behind {row['behind_warnings']} warning(s), "
               f"{row['behind_ms_total']} ms total, max {row['behind_ms_max']} ms; tick p95 max "

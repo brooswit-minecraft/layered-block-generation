@@ -64,8 +64,10 @@ jobs:
           ls -la exact-server/mods
 
       - name: Run the matched workload
+        env:
+          HITCH_FOCUS: late
         run: |
-          arms="--arm main-on:arms/smoothslopes-main.jar:on --arm main-off:arms/smoothslopes-main.jar:off"
+          arms="--arm main-on:arms/smoothslopes-main.jar:on"
           if ! git diff --quiet origin/main HEAD -- src/main; then
             arms="--arm branch-on:arms/smoothslopes-branch.jar:on $arms"
           fi
