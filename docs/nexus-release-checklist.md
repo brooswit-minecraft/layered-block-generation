@@ -10,8 +10,8 @@ AI rules apply in full from January 2, 2027.
 ## Before the first page
 
 - [ ] The release exists on GitHub and is the one to list.
-- [ ] Layered Blocks 0.4.0 or newer has its own Nexus page, published and working. This mod needs it.
-- [ ] It is a release after 0.5.1, so the `/smoothslopes debug` test commands aren't in it. See
+- [x] Layered Blocks 0.4.0 or newer is on Nexus, as this mod needs: [mod 1624](https://www.nexusmods.com/minecraft/mods/1624) has 0.8.0.
+- [ ] It is 0.6.0 or newer, so the `/smoothslopes debug` test commands aren't in it. See
       `docs/curseforge-publishing.md`.
 - [ ] The account's owner has read Nexus's terms and [file submission guidelines][rules].
 - [ ] Every claim in the description is true of this version. Nexus prohibits misleading descriptions.
@@ -19,8 +19,8 @@ AI rules apply in full from January 2, 2027.
 ## Get the exact file
 
 - [ ] Download `smoothslopes-<version>.jar` from the GitHub release. Don't rebuild it.
-- [ ] Check its sha256 against the one GitHub shows beside the file. For 0.5.1 it is
-      `34502f01f624fc15d8cd61b7cb14d1cb2b3da59ae548230dba7763a48e8d03d4`.
+- [ ] Check its sha256 against the one GitHub shows beside the file. For 0.6.0 it is
+      `90e8fd8b1216d96ce5736028c016fa8e292d49f3cfbbae92c924668922ec2834`.
 - [ ] If the upload form takes a `.jar`, upload that file as it is. If it wants an archive, put only the
       untouched jar in a `.zip`. Nexus recommends zip or 7z over rar, and refuses password-protected files.
       Nexus also refuses "additional archives inside the mod structure". If it quarantines the zip because of
@@ -28,10 +28,13 @@ AI rules apply in full from January 2, 2027.
 
 ## Fill in the page
 
+Paste the fields, requirements, summary and description from [nexus-listing.md](nexus-listing.md), which follows
+the points below.
+
 - [ ] Game: Minecraft. Name: Layered Block Generation. Version: the same as on GitHub.
 - [ ] Near the top, say "Minecraft 1.21.1, NeoForge 21.1.250 or newer", and to install it on the server and every client.
-- [ ] Required mods: Layered Blocks 0.4.0 or newer, as a requirement linked to its own official page. Don't upload
-      its jar here.
+- [ ] Required mods: Layered Blocks 0.4.0 or newer, as a Nexus requirement: mod 1624. Don't upload its
+      jar here.
 - [ ] Say that smoothing is on by default, only changes newly generated chunks, and is switched with
       `worldgenSmoothing` in `smoothslopes-server.toml`.
 - [ ] Say that chunks made with the mod keep its Layered Blocks blocks, so Layered Blocks has to stay installed.
@@ -61,10 +64,12 @@ Nexus requires disclosure and allows AI-made mods when the tag is right. Its [AI
 - [ ] The account's owner reads the whole page, then publishes it.
 - [ ] After the virus scan, download the file from the page and compare the jar's sha256 again.
 - [ ] Install that download and Layered Blocks on a clean NeoForge 1.21.1 server and client, and start both.
-- [ ] Add the page's link to the README in a pull request.
+- [ ] In a pull request, add the page's link to the README and its number to `nexus_mod_id` in
+      `distribution.properties`.
 
 ## Each later release
 
+- [ ] Update the version, file and SHA-256 in [nexus-listing.md](nexus-listing.md).
 - [ ] Repeat "Get the exact file" and "Publish and check".
 - [ ] Upload the new version, move the previous main file to old files, and add the changelog.
 - [ ] Check that the tags and requirements are still right.
