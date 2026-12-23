@@ -217,6 +217,7 @@ def visibility_phase(port, server_dir, level_name, label):
         first_full = {}
         last_change = {}
         last_count = {}
+        tick_p99 = []
         while time.monotonic() - start < VISIBILITY_WINDOW_S:
             time.sleep(POLL_S)
             rcon(port, "save-all")
@@ -225,6 +226,10 @@ def visibility_phase(port, server_dir, level_name, label):
             if FOCUS_LATE:
                 status = rcon(port, "smoothslopes debug status")[0].strip().replace("\n", " | ")
                 print(f"probe[{label}] visibility batch {number} t={t}s status: {status[:600]}", flush=True)
+                ticks = tick_query(port)
+                if "p99" in ticks:
+                    tick_p99.append(ticks["p99"])
+                print(f"probe[{label}] visibility batch {number} t={t}s tick {ticks}", flush=True)
             for pos, layers in area_layers(region_dir, origin[0], origin[1], BATCH).items():
                 count = layers["total"] if layers else 0
                 if layers and layers["status"].endswith("full") and pos not in first_full:
@@ -245,6 +250,8 @@ def visibility_phase(port, server_dir, level_name, label):
         fulls = sorted(first_full.values())
         batch = {
             "batch": number, "origin": origin, "chunks": chunks,
+            "tick_p99_max_ms": max(tick_p99) if tick_p99 else None,
+            "tick_p99_p50_ms": pct(sorted(tick_p99), 50) if tick_p99 else None,
             "chunks_with_layers": len(firsts),
             "first_layer_p50_s": pct(firsts, 50), "first_layer_p95_s": pct(firsts, 95),
             "first_layer_max_s": firsts[-1] if firsts else None,
@@ -268,7 +275,8 @@ def visibility_phase(port, server_dir, level_name, label):
               f"{batch['last_change_p95_s']}/{batch['last_change_max_s']} s; FULL in saves {batch['chunks_full']}/36 "
               f"p50/p95 {batch['full_p50_s']}/{batch['full_p95_s']} s; FULL->first layer p50/p95 "
               f"{batch['full_to_first_p50_s']}/{batch['full_to_first_p95_s']} s; FULL->last change p50/p95 "
-              f"{batch['full_to_last_p50_s']}/{batch['full_to_last_p95_s']} s", flush=True)
+              f"{batch['full_to_last_p50_s']}/{batch['full_to_last_p95_s']} s; tick p99 p50/max "
+              f"{batch['tick_p99_p50_ms']}/{batch['tick_p99_max_ms']} ms", flush=True)
     return batches
 
 
