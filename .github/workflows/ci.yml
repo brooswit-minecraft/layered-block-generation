@@ -227,3 +227,22 @@ jobs:
             paired-acceptance-result.json
             paired-client-acceptance*.log
           if-no-files-found: warn
+
+  # Runs Nexus's own upload action, at the commit nexus-publish.yml uses, against a pretend Nexus on this
+  # machine: first uploads, repeats, lost answers and refusals. No key, no environment, nothing sent.
+  distribution-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get the upload action
+        uses: actions/checkout@v4
+        with:
+          repository: Nexus-Mods/upload-action
+          ref: 63b8e77630af2d367f4c5bb27a5f5f926485d427
+          path: nexus-upload-action
+          persist-credentials: false
+      - name: Upload to a pretend Nexus
+        run: python3 scripts/offline_nexus_upload.py nexus-upload-action

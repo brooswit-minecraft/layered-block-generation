@@ -31,12 +31,20 @@ class NexusListingTest(unittest.TestCase):
     def setUp(self):
         self.settings = properties("distribution.properties")
         self.listing = (ROOT / "docs/nexus-listing.md").read_text(encoding="utf-8")
+        self.checklist = (ROOT / "docs/nexus-release-checklist.md").read_text(encoding="utf-8")
         self.rows = {match[1]: (match[2], match[3]) for match in
                      re.finditer(r"^\| [^|]+ \| `(\w+)` \| ([^| ]+) \| ([^|]+) \|$", self.listing, re.M)}
         self.description = re.search(r"```bbcode\n(.*?)```", self.listing, re.S)[1]
 
-    def test_own_page_is_blank_or_a_mod_number(self):
-        self.assertRegex(self.settings["nexus_mod_id"], r"^([1-9][0-9]*)?$")
+    def test_own_page_and_its_ids_belong_together(self):
+        page, file, unique = [self.settings[f"nexus_{name}_id"] for name in ("mod", "file", "unique_mod")]
+        for number in (page, file, unique):
+            self.assertRegex(number, r"^[1-9][0-9]*$")
+        # Nexus's unique ID holds the game's number and then the page's.
+        self.assertEqual(int(unique) % 2 ** 32, int(page))
+        self.assertIn(f"mod {page}]({PAGE}{page})", self.listing)
+        self.assertIn(f"mod {page}]({PAGE}{page})", self.checklist)
+        self.assertIn(f"API File ID {file} ", self.checklist)
 
     def test_requirements_are_the_jars_own(self):
         self.assertEqual({mod: version for mod, (version, _) in self.rows.items()}, required_mods())
@@ -45,16 +53,18 @@ class NexusListingTest(unittest.TestCase):
         page = PAGE + self.settings["nexus_layered_blocks_mod_id"]
         self.assertRegex(page, r"/[1-9][0-9]*$")
         self.assertEqual(self.rows["layeredslopes"][1], f"Nexus requirement: {page}")
-        self.assertEqual(set(re.findall(re.escape(PAGE) + r"\d+", self.listing)), {page})
+        self.assertEqual(set(re.findall(re.escape(PAGE) + r"\d+", self.listing)),
+                         {page, PAGE + self.settings["nexus_mod_id"]})
 
     def test_description_names_each_requirement_with_its_version(self):
         for mod, (version, link) in self.rows.items():
             url = link.split(": ", 1)[1]
             self.assertRegex(self.description, rf"\[url={re.escape(url)}\][^\[]+\[/url\] {re.escape(version)} or newer", mod)
 
-    def test_no_workflow_touches_nexus(self):
-        for workflow in (ROOT / ".github/workflows").glob("*.y*ml"):
-            self.assertNotIn("nexus", workflow.read_text(encoding="utf-8").lower(), workflow.name)
+    def test_only_the_publish_workflow_can_read_the_nexus_key(self):
+        readers = {workflow.name for workflow in (ROOT / ".github/workflows").glob("*.y*ml")
+                   if "NEXUSMODS_API_KEY" in workflow.read_text(encoding="utf-8")}
+        self.assertEqual(readers, {"nexus-publish.yml"})
 
 
 if __name__ == "__main__":
