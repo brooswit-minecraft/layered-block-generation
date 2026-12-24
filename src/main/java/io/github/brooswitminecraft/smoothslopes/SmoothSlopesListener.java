@@ -1,6 +1,5 @@
 package io.github.brooswitminecraft.smoothslopes;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
@@ -30,9 +29,11 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
  *
  * <p>NeoForge's own {@code ChunkEvent.Load} javadoc warns that the chunk may not yet be promoted
  * to {@code ChunkStatus.FULL} when this fires, and that interacting with the level directly here
- * can deadlock chunk loading. So the actual smoothing ({@link ChunkSmoothing#smooth}) is deferred
- * one level tick: the chunk position is only queued on load, and drained on that level's
- * {@link LevelTickEvent.Post}.
+ * can deadlock chunk loading. So the actual smoothing ({@link ChunkSmoothing#smoothSection}) is deferred
+ * one level tick: the chunk's 16-cube sections are queued on load, and drained on that level's
+ * {@link LevelTickEvent.Post}. Each tick ranks pending sections by nearest current player in all
+ * three dimensions; an unfinished section retains its spatial priority instead of going behind
+ * a faraway newly generated chunk. No live player means generation-order background work.
  *
  * <p>MINECRAFT-619 live findings against the real queue/tick/chunk lifecycle, not just a single
  * boot:
@@ -40,7 +41,7 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
  * <li>Draining the entire queue in one tick re-creates exactly the unbounded-tick/watchdog risk
  * the ticket's own "prevent expensive repeat scanning" requirement warns against.
  * <li>A chunk bounded-queued for a later tick can unload again before its turn (pregeneration or
- * fast exploration faster than the per-tick cap). Calling {@link ChunkSmoothing#smooth} on it
+ * fast exploration faster than the per-tick cap). Calling {@link ChunkSmoothing#smoothSection} on it
  * anyway forces a reload from the main thread -- the exact blocking/watchdog path this listener
  * exists to avoid -- while simply dropping it would mean a genuinely new chunk is never smoothed
  * at all.
@@ -58,7 +59,7 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
  * server shutdown), so nothing lingers referencing a level that no longer exists.
  */
 public final class SmoothSlopesListener {
-    /** How many queued chunks {@link #onLevelTick} actually smooths per level per tick. */
+    /** How many ready sections {@link #onLevelTick} visits per level per tick. */
     static final int MAX_CHUNKS_PER_TICK = 16;
     /**
      * How many queued positions {@link #onLevelTick} even inspects (an active-queue poll plus a
@@ -70,8 +71,8 @@ public final class SmoothSlopesListener {
      */
     static final int MAX_CHUNKS_INSPECTED_PER_TICK = 64;
 
-    private static final Map<ServerLevel, Deque<ChunkPos>> PENDING = new ConcurrentHashMap<>();
-    private static final Map<ServerLevel, Set<ChunkPos>> DEFERRED = new ConcurrentHashMap<>();
+    private static final Map<ServerLevel, SectionSchedule> PENDING = new ConcurrentHashMap<>();
+    private static final Map<ServerLevel, Map<ChunkPos, Set<SectionSchedule.Section>>> DEFERRED = new ConcurrentHashMap<>();
 
     private SmoothSlopesListener() {}
 
@@ -80,50 +81,54 @@ public final class SmoothSlopesListener {
             return;
         }
         ChunkPos pos = event.getChunk().getPos();
+        SectionSchedule queue = PENDING.computeIfAbsent(serverLevel, l -> new SectionSchedule());
         if (event.isNewChunk()) {
-            PENDING.computeIfAbsent(serverLevel, l -> new ArrayDeque<>()).add(pos);
-            return;
+            for (int y = serverLevel.getMinSection(); y < serverLevel.getMaxSection(); y++) {
+                queue.add(new SectionSchedule.Section(pos.x, y, pos.z));
+            }
         }
-        // An ordinary reload: only relevant if this exact position was parked waiting for one --
-        // reactivate it onto the active queue instead of ever having polled for it.
-        Set<ChunkPos> deferred = DEFERRED.get(serverLevel);
-        if (deferred != null && deferred.remove(pos)) {
-            PENDING.computeIfAbsent(serverLevel, l -> new ArrayDeque<>()).add(pos);
+        Map<ChunkPos, Set<SectionSchedule.Section>> waiting = DEFERRED.get(serverLevel);
+        if (waiting != null) {
+            Set<SectionSchedule.Section> sections = waiting.remove(pos);
+            if (sections != null) sections.forEach(queue::add);
         }
     }
 
     public static void onLevelTick(LevelTickEvent.Post event) {
-        if (!(event.getLevel() instanceof ServerLevel serverLevel)) {
-            return;
-        }
-        Deque<ChunkPos> queue = PENDING.get(serverLevel);
-        if (queue == null) {
-            return;
-        }
-        Set<ChunkPos> deferred = DEFERRED.computeIfAbsent(serverLevel, l -> ConcurrentHashMap.newKeySet());
-        // MINECRAFT-630 review: resets this level's shared surface/interior write budget ONCE per tick,
-        // before draining -- every chunk drained below shares that one allotment, so the
-        // aggregate cost of however many of them are ready this tick (up to MAX_CHUNKS_PER_TICK)
-        // stays bounded, not just any one chunk's own share of it. See ChunkSmoothing.beginTick's
-        // own doc.
+        if (!(event.getLevel() instanceof ServerLevel serverLevel)) return;
+        SectionSchedule queue = PENDING.get(serverLevel);
+        if (queue == null || queue.isEmpty()) return;
         TickWriteBudget budget = ChunkSmoothing.beginTick(serverLevel);
-        // MINECRAFT-630: ChunkSmoothing.smooth is itself now budgeted and resumable -- a chunk whose
-        // underground pass isn't finished yet returns false and must wait for a genuinely LATER tick
-        // to continue (not DEFERRED, which is only for a chunk that unloaded; see
-        // drainWithDeferredResume for why it isn't simply re-added to this same active queue).
-        //
-        // MINECRAFT-630 review (comment 58239): this used to gate on serverLevel.hasChunk, which
-        // internally forces/waits on FULL promotion AND treats "loaded but not yet FULL" the same
-        // as "genuinely unloaded" -- a freshly generated chunk whose own Load event fired before
-        // FULL (NeoForge explicitly permits this) could fail that check on its very first attempt
-        // and get stranded in DEFERRED forever, since nothing reloads a chunk that never unloaded.
-        // ChunkSmoothing.mightBeLoaded only asks "is this still a live position at all" -- "not
-        // FULL yet" is left for smooth's own startChunk to retry on a later tick, the same way it
-        // already retries any other not-done-yet chunk, never parked in DEFERRED for that reason.
-        drainWithDeferredResume(queue, MAX_CHUNKS_PER_TICK, MAX_CHUNKS_INSPECTED_PER_TICK, budget, System::nanoTime,
-                pos -> ChunkSmoothing.mightBeLoaded(serverLevel, pos.x, pos.z),
-                pos -> ChunkSmoothing.smooth(serverLevel, pos),
-                deferred::add);
+        long tick = serverLevel.getGameTime();
+        queue.advance(tick);
+        queue.prioritize(serverLevel.players().stream()
+                .map(player -> new SectionSchedule.Section(player.blockPosition().getX() >> 4,
+                        player.blockPosition().getY() >> 4, player.blockPosition().getZ() >> 4)).toList());
+        Map<ChunkPos, Set<SectionSchedule.Section>> deferred = DEFERRED.computeIfAbsent(serverLevel,
+                l -> new ConcurrentHashMap<>());
+        List<SectionSchedule.Section> later = new ArrayList<>();
+        int processed = 0;
+        for (int inspected = 0; inspected < MAX_CHUNKS_INSPECTED_PER_TICK && processed < MAX_CHUNKS_PER_TICK; inspected++) {
+            SectionSchedule.Section section = queue.poll();
+            if (section == null) break;
+            ChunkPos pos = new ChunkPos(section.x(), section.z());
+            if (!ChunkSmoothing.mightBeLoaded(serverLevel, pos.x, pos.z)) {
+                deferred.computeIfAbsent(pos, ignored -> ConcurrentHashMap.newKeySet()).add(section);
+                continue;
+            }
+            processed++;
+            ChunkSmoothing.SectionResult result = ChunkSmoothing.smoothSection(serverLevel, section);
+            boolean budgetLeft = budget.canAfford(1) && budget.timeRemains(System.nanoTime());
+            if (result == ChunkSmoothing.SectionResult.BLOCKED && budgetLeft) {
+                queue.retryAt(section, tick + 4);
+            } else if (result != ChunkSmoothing.SectionResult.DONE) {
+                later.add(section);
+            }
+            if (!budgetLeft) break;
+        }
+        // A section can be visited only once per tick; unfinished nearest work retains priority
+        // next tick, while temporarily blocked sections don't prevent another ready section.
+        later.forEach(queue::add);
     }
 
     public static void onLevelUnload(LevelEvent.Unload event) {
@@ -181,7 +186,7 @@ public final class SmoothSlopesListener {
 
     /**
      * MINECRAFT-630 review: {@code step} may now be budgeted/resumable itself ({@link
-     * ChunkSmoothing#smooth}, returning {@code false} for "not yet done"). A not-done item must
+     * ChunkSmoothing#smoothSection}, returning {@code false} for "not yet done"). A not-done item must
      * resume on a genuinely LATER call to this method -- modelling a later tick -- never within
      * THIS one: simply re-adding it to {@code queue} mid-drain would let it be polled
      * again immediately (if the active queue happens to be otherwise short enough), finishing an

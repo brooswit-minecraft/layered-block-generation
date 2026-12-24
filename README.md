@@ -40,7 +40,17 @@ listens for `ChunkEvent.Load` with `isNewChunk() == true` instead, which
 fires for every freshly generated chunk in every dimension with no tag
 involved at all, and defers the actual smoothing one level tick (NeoForge's
 own javadoc warns that touching the level directly inside that event can
-deadlock chunk loading) to `ChunkSmoothing.smooth`.
+deadlock chunk loading) to `ChunkSmoothing.smoothSection`.
+
+Pending terrain work is divided into 16×16×16 sections and ranked by the
+nearest player in three dimensions. Completing a nearby section takes priority
+over distant sections, including underground ones; moving players rerank
+the pending work. Each section scans only its own cave heights plus a small
+neighbor halo, rather than waiting for a full-height column/chunk scan.
+Existing per-tick write/time budgets and non-loading border safety still
+apply. Unfinished work resumes on subsequent ticks or when an unloaded chunk
+returns during that server session. Existing saved chunks are not retroactively
+smoothed.
 
 ## Compatibility note
 
