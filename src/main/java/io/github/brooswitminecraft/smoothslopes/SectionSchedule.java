@@ -16,7 +16,7 @@ final class SectionSchedule {
         }
     }
     private record Entry(Section section, long sequence, long distance, boolean retry) {}
-    private record Retry(Section section, long tick) {}
+    private record Retry(Section section, long tick, long order) {}
     private final Map<Section, Entry> active = new HashMap<>();
     private final Map<Section, Long> orders = new HashMap<>();
     private final java.util.Set<Section> backgroundSurfaces = new java.util.HashSet<>();
@@ -25,7 +25,7 @@ final class SectionSchedule {
     // section behind all fresh work after its first successful slice.
     private final java.util.Set<Section> resuming = new java.util.HashSet<>();
     private final PriorityQueue<Retry> retries = new PriorityQueue<>(
-            java.util.Comparator.comparingLong(Retry::tick));
+            java.util.Comparator.comparingLong(Retry::tick).thenComparingLong(Retry::order));
     private static final java.util.Comparator<Entry> PRIORITY =
             java.util.Comparator.comparingLong(Entry::distance).thenComparingLong(Entry::sequence);
     private final PriorityQueue<Entry> heap = new PriorityQueue<>(PRIORITY);
@@ -53,7 +53,7 @@ final class SectionSchedule {
 
     private void insert(Section section, long order, boolean retry) {
         long distance = players.stream().mapToLong(section::distanceSquared).min()
-                .orElse(backgroundSurfaces.contains(section) ? 0 : 1);
+                .orElse(backgroundSurfaces.contains(section) && !retry ? 0 : 1);
         Entry entry = new Entry(section, order, distance, retry);
         active.put(section, entry);
         (retry ? readyRetries : heap).add(entry);
@@ -88,17 +88,21 @@ final class SectionSchedule {
             // A blocked section must not indefinitely reclaim the oldest place among its
             // equal-distance peers. Keep spatial priority but yield tie order on retries.
             orders.remove(section);
-            retries.add(new Retry(section, tick));
+            retries.add(new Retry(section, tick, sequence++));
         }
     }
 
     void advance(long tick) {
         retriesVisited = 0;
         while (!retries.isEmpty() && retries.peek().tick <= tick) {
-            Section section = retries.remove().section;
+            Retry retry = retries.remove();
+            Section section = retry.section;
             waiting.remove(section);
             resuming.add(section);
-            insert(section, orders.computeIfAbsent(section, ignored -> sequence++), true);
+            orders.put(section, retry.order);
+            // An empty-server surface lane gets priority for its first ready work, not for
+            // indefinite blocked attempts. All due background retries share the same rank.
+            insert(section, retry.order, true);
         }
     }
 

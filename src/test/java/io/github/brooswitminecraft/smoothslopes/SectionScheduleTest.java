@@ -94,6 +94,33 @@ class SectionScheduleTest {
         assertTrue(reached, "80 repeatedly blocked peers must not monopolize the 16-per-tick drain");
     }
 
+    @Test void backgroundBlockedSurfaceRetriesCannotStarveReadyCaveRetry() {
+        SectionSchedule work = new SectionSchedule();
+        for (int i = 0; i < 40; i++) {
+            var surface = section(i,4,0);
+            work.addNew(surface,true);
+            assertEquals(surface, work.poll());
+            work.retryAt(surface, 4);
+        }
+        var cave = section(100,-2,0);
+        work.addNew(cave,false);
+        assertEquals(cave, work.poll());
+        work.retryAt(cave,4);
+        for (int i = 200; i < 300; i++) work.add(section(i,0,0));
+        boolean reached = false;
+        for (int tick=4; tick<12 && !reached; tick++) {
+            work.advance(tick);
+            for (int n=0; n<SectionSchedule.MAX_VISITS; n++) {
+                var next = work.poll();
+                if (next == null) break;
+                if (next.equals(cave)) { reached=true; work.finish(next); break; }
+                if (next.y()==4) work.retryAt(next,tick+4);
+                else work.finish(next);
+            }
+        }
+        assertTrue(reached,"permanently unready surface edges cannot monopolize cave retry slots");
+    }
+
     @Test void progressingRetryRetainsItsBoundedRetryLaneUntilComplete() {
         SectionSchedule work = new SectionSchedule();
         var resumed = section(0,0,0);
