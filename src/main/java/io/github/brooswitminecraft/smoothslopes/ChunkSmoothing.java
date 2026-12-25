@@ -448,9 +448,12 @@ public final class ChunkSmoothing {
         int minY = level.getMinBuildHeight();
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
-        java.util.function.IntBinaryOperator ground = (x, z) -> groundHeight(chunk, minY, x0 + x, z0 + z, !justGenerated);
-        return NaturalHeights.capture(ground,
-                (x, z) -> liquidTop(chunk, ground.applyAsInt(x, z), x0 + x, z0 + z), justGenerated);
+        int[] ground = new int[NaturalHeights.COLUMNS];
+        for (int i = 0; i < ground.length; i++) {
+            ground[i] = groundHeight(chunk, minY, x0 + (i >> 4), z0 + (i & 15), !justGenerated);
+        }
+        return NaturalHeights.capture((x, z) -> ground[x * 16 + z],
+                (x, z) -> liquidTop(chunk, ground[x * 16 + z], x0 + x, z0 + z), justGenerated);
     }
 
     /** Top of the liquid standing on a column's ground, or the ground itself where it is dry. */
