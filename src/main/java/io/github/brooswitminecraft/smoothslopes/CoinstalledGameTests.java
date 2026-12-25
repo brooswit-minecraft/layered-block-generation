@@ -44,7 +44,45 @@ public final class CoinstalledGameTests {
                 "SmoothMaterials.layeredFor(GRASS_BLOCK) must resolve to Layered Slopes' own LAYERED_GRASS");
         helper.assertTrue(SmoothMaterials.layeredFor(Blocks.STONE) == LayeredSlopesMod.LAYERED_STONE.get(),
                 "SmoothMaterials.layeredFor(STONE) must resolve to Layered Slopes' own LAYERED_STONE");
+        requestedMaterialsGoThroughRealSmoothing(helper);
         helper.succeed();
+    }
+
+    /** Actual production interior transition on both anchors for each available new material. */
+    private static void requestedMaterialsGoThroughRealSmoothing(GameTestHelper helper) {
+        var level=helper.getLevel();BlockPos origin=helper.absolutePos(BlockPos.ZERO);ChunkPos pos=new ChunkPos(origin);
+        int x0=pos.getMinBlockX(),z0=pos.getMinBlockZ(),dx=8,dz=8,x=x0+dx,z=z0+dz;
+        var materials=java.util.Map.of(Blocks.SCULK,"layered_sculk",Blocks.WARPED_NYLIUM,"layered_warped_nylium",Blocks.CRIMSON_NYLIUM,"layered_crimson_nylium",Blocks.BASALT,"layered_basalt",Blocks.SOUL_SAND,"layered_soul_sand",Blocks.SOUL_SOIL,"layered_soul_soil",Blocks.GLOWSTONE,"layered_glowstone",Blocks.BEDROCK,"");
+        var protectedColumns=List.of(new StructureBounds(x0,z0,x-1,z0+15),new StructureBounds(x+1,z0,x0+15,z0+15),new StructureBounds(x,z0,x,z-1),new StructureBounds(x,z+1,x,z0+15));
+        LevelChunk chunk=(LevelChunk)ChunkSmoothing.loadedChunkOrNull(level,pos.x,pos.z);
+        for(var e:materials.entrySet()) {
+            var expected=e.getKey()==Blocks.BEDROCK?null:net.minecraft.core.registries.BuiltInRegistries.BLOCK.getOptional(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("dynamicterrain",e.getValue())).orElse(null);
+            var layered=SmoothMaterials.layeredFor(e.getKey());helper.assertTrue(layered==expected,"exact registered mapping for "+e.getKey());
+            if(layered==null&&e.getKey()!=Blocks.BEDROCK)continue; // deliberately compatible with the older compile-time core pin
+            for(boolean ceiling:new boolean[]{false,true}) {
+                int y=level.getMinBuildHeight()+30;BlockPos top=new BlockPos(x,y,z),open=ceiling?top.below():top.above(),support=ceiling?top.above():top.below();
+                level.setBlock(top,e.getKey().defaultBlockState(),2);level.setBlock(open,Blocks.AIR.defaultBlockState(),2);level.setBlock(support,Blocks.STONE.defaultBlockState(),2);
+                var progress=new ChunkSmoothing.ChunkProgress(new int[18][18],protectedColumns);
+                for(int hx=0;hx<18;hx++)for(int hz=0;hz<18;hz++)progress.halo[hx][hz]=List.of(new UndergroundTransitionScan.Transition(ceiling,y+(ceiling?-1:1)));
+                progress.halo[dx+1][dz+1]=List.of(new UndergroundTransitionScan.Transition(ceiling,y));
+                var budget=new TickWriteBudget(10);
+                for(int i=0;i<300&&ChunkSmoothing.stepInteriorColumn(level,chunk,pos,progress,budget);i++){}
+                var actual=level.getBlockState(open);
+                if(e.getKey()==Blocks.BEDROCK) {
+                    helper.assertTrue(actual.isAir()&&level.getBlockState(top).is(Blocks.BEDROCK)&&budget.remaining()==10,"bedrock floor/roof seal cannot be partially generated");
+                    continue;
+                }
+                helper.assertTrue(actual.is(layered)&&actual.getValue(LayeredBlock.ANCHOR)==(ceiling?io.github.brooswitminecraft.layeredslopes.Anchor.CEILING:io.github.brooswitminecraft.layeredslopes.Anchor.FLOOR),"real new material transition must write correct anchor: "+e.getKey()+" "+actual);
+                // A real feature occupying the open side must not be overwritten on a subsequent plan.
+                level.setBlock(open,Blocks.SCULK_SENSOR.defaultBlockState(),2);
+                progress=new ChunkSmoothing.ChunkProgress(new int[18][18],protectedColumns);
+                for(int hx=0;hx<18;hx++)for(int hz=0;hz<18;hz++)progress.halo[hx][hz]=List.of(new UndergroundTransitionScan.Transition(ceiling,y+(ceiling?-1:1)));
+                progress.halo[dx+1][dz+1]=List.of(new UndergroundTransitionScan.Transition(ceiling,y));
+                budget=new TickWriteBudget(10);for(int i=0;i<300&&ChunkSmoothing.stepInteriorColumn(level,chunk,pos,progress,budget);i++){}
+                helper.assertTrue(level.getBlockState(open).is(Blocks.SCULK_SENSOR),"feature must survive smoothing");
+            }
+        }
+        for(var feature:List.of(Blocks.SCULK_SENSOR,Blocks.SCULK_CATALYST,Blocks.SCULK_SHRIEKER,Blocks.SCULK_VEIN,Blocks.BEDROCK))helper.assertTrue(SmoothMaterials.layeredFor(feature)==null,"unrequested feature must remain unmapped: "+feature);
     }
 
     /**

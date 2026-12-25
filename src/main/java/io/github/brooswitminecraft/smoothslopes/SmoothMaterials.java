@@ -7,6 +7,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
@@ -74,12 +76,27 @@ final class SmoothMaterials {
         // top is lost with the first pull. Dynamic Terrain's own LayeredMaterials registers the same
         // mapping for its grading tool/erosion; mirrored here only for worldgen smoothing's own lookup.
         register(Blocks.ROOTED_DIRT, LayeredSlopesMod.LAYERED_DIRT);
+        // Optional material registrations from newer Layered Blocks releases. Keep old pinned cores
+        // compatible; the actual registered layer is discovered only when it exists at runtime.
+        registerNewMaterial(Blocks.SCULK, "layered_sculk");
+        registerNewMaterial(Blocks.WARPED_NYLIUM, "layered_warped_nylium");
+        registerNewMaterial(Blocks.CRIMSON_NYLIUM, "layered_crimson_nylium");
+        registerNewMaterial(Blocks.BASALT, "layered_basalt");
+        registerNewMaterial(Blocks.SOUL_SAND, "layered_soul_sand");
+        registerNewMaterial(Blocks.SOUL_SOIL, "layered_soul_soil");
+        registerNewMaterial(Blocks.GLOWSTONE, "layered_glowstone");
+        // BEDROCK intentionally unmapped: layer generation must never compromise world seals.
     }
 
     private SmoothMaterials() {}
 
     private static void register(Block base, Supplier<? extends LayeredBlock> layered) {
         LAYERED_BY_BASE.put(base, layered);
+    }
+
+    private static void registerNewMaterial(Block base,String name) {
+        register(base,()->BuiltInRegistries.BLOCK.getOptional(ResourceLocation.fromNamespaceAndPath("dynamicterrain",name))
+                .filter(LayeredBlock.class::isInstance).map(LayeredBlock.class::cast).orElse(null));
     }
 
     /** The layered variant of a base block, or null if it has none. */
