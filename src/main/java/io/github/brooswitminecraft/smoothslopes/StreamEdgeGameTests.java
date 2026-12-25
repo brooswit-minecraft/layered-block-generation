@@ -79,7 +79,7 @@ public final class StreamEdgeGameTests {
                 .thenExecute(() -> {
                     int wet = stream.wetColumns();
                     helper.assertTrue(stream.firstWrite < 0 && stream.pending(), "nothing may be written while the water runs");
-                    helper.assertTrue(wet > 8 && ChunkSmoothing.liquidMoves(stream::loaded, stream.pos, stream.base + 2),
+                    helper.assertTrue(wet > 8 && liquidMoves(stream::loaded, stream.pos, stream.base + 2),
                             "the stop must come while it runs, wet columns: " + wet);
                     before[0] = stream.chunk();
                     SmoothSlopesListener.onLevelUnload(new LevelEvent.Unload(stream.level));
@@ -94,7 +94,7 @@ public final class StreamEdgeGameTests {
                     helper.assertTrue(stream.chunk() != before[0], "this must be the chunk read back from disk");
                     helper.assertTrue(stream.pending() && stream.changedColumns() == 0, "untouched, and still waiting for its surface");
                     helper.assertTrue(SmoothSlopesListener.hasWorkFor(stream.level, stream.pos), "it is picked up again");
-                    helper.assertTrue(ChunkSmoothing.liquidMoves(stream::loaded, stream.pos, stream.base + 2), "and so is the water");
+                    helper.assertTrue(liquidMoves(stream::loaded, stream.pos, stream.base + 2), "and so is the water");
                 })
                 .thenWaitUntil(() -> { stream.watch(); stream.finished(); })
                 .thenExecute(() -> {
@@ -151,27 +151,83 @@ public final class StreamEdgeGameTests {
             LevelChunk beside = GentleSlopeGameTests.land(level, corner, (x, z) -> y);
             GentleSlopeGameTests.set(beside, 5, at.getY(), 5, Blocks.WATER.defaultBlockState());
             loaded.put(corner, beside);
-            helper.assertFalse(ChunkSmoothing.liquidMoves(chunks, pos, y), "water at rest " + where + " holds nothing");
+            helper.assertFalse(liquidMoves(chunks, pos, y), "water at rest " + where + " holds nothing");
 
             beside.addPackedPostProcess(ProtoChunk.packOffsetCoordinates(at), beside.getSectionIndex(at.getY()));
-            helper.assertTrue(ChunkSmoothing.liquidMoves(chunks, pos, y) == high, "water that hasn't started yet, " + where);
+            helper.assertTrue(liquidMoves(chunks, pos, y) == high, "water that hasn't started yet, " + where);
             beside.getPostProcessing()[beside.getSectionIndex(at.getY())].clear();
             beside.addPackedPostProcess(ProtoChunk.packOffsetCoordinates(at.above(3)), beside.getSectionIndex(at.getY() + 3));
-            helper.assertFalse(ChunkSmoothing.liquidMoves(chunks, pos, y), "anything else that hasn't started yet isn't liquid");
+            helper.assertFalse(liquidMoves(chunks, pos, y), "anything else that hasn't started yet isn't liquid");
             beside.getPostProcessing()[beside.getSectionIndex(at.getY() + 3)].clear();
 
             beside.getFluidTicks().schedule(new ScheduledTick<>(Fluids.WATER, at, level.getGameTime() + 5, 0));
-            helper.assertTrue(ChunkSmoothing.liquidMoves(chunks, pos, y) == high, "queued water " + where);
-            CompoundTag saved = ChunkSerializer.write(level, beside);
-            var read = ChunkSerializer.read(level, level.getPoiManager(), new RegionStorageInfo("test", level.dimension(), "chunk"), corner, saved);
-            loaded.put(corner, ((ImposterProtoChunk) read).getWrapped());
-            helper.assertTrue(ChunkSmoothing.liquidMoves(chunks, pos, y) == high, "the same read back from a save, " + where);
+            helper.assertTrue(liquidMoves(chunks, pos, y) == high, "queued water " + where);
+            loaded.put(corner, readBack(level, beside));
+            helper.assertTrue(liquidMoves(chunks, pos, y) == high, "the same read back from a save, " + where);
 
             loaded.remove(corner);
-            helper.assertFalse(ChunkSmoothing.liquidMoves(chunks, pos, y), "a neighbour that isn't loaded holds nothing");
+            helper.assertFalse(liquidMoves(chunks, pos, y), "a neighbour that isn't loaded holds nothing");
             helper.assertFalse(level.hasChunk(corner.x, corner.z), "and isn't made to load");
         }
         helper.succeed();
+    }
+
+    /**
+     * A finite-water mod can leave thousands of steps queued. They are read in place, in one chunk
+     * once per tick for all the chunks beside it, and no further than the tick has time for; what
+     * couldn't be read counts as moving, and {@link LiquidWait} ends that.
+     */
+    @GameTest(template = "flat_platform")
+    public static void aCrowdedQueueIsReadOnceAndOnlyWhileThereIsTime(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        int y = level.getMinBuildHeight() + 40;
+        ChunkPos pos = new ChunkPos(100_410, 100_410);
+        for (boolean saved : new boolean[] {false, true}) {
+            LevelChunk crowded = GentleSlopeGameTests.land(level, pos, (x, z) -> y);
+            int queued = 0;
+            for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) for (int down = 1; down <= 16; down++, queued++) {
+                BlockPos at = new BlockPos(pos.getMinBlockX() + x, y - down, pos.getMinBlockZ() + z);
+                crowded.getFluidTicks().schedule(new ScheduledTick<>(Fluids.WATER, at, level.getGameTime() + 5, queued));
+            }
+            if (saved) crowded = readBack(level, crowded);
+            helper.assertTrue(crowded.getFluidTicks().count() == queued, "all of them are queued: " + crowded.getFluidTicks().count());
+            LevelChunk chunk = crowded;
+            int[] lookups = {0};
+            int[] clock = {0};
+            ChunkSmoothing.LoadedChunks chunks = (x, z) -> {
+                if (x != pos.x || z != pos.z) return null;
+                lookups[0]++;
+                return chunk;
+            };
+            MovingLiquid moving = new MovingLiquid();
+            for (int i = 0; i < 9; i++) {
+                ChunkPos beside = new ChunkPos(pos.x + i / 3 - 1, pos.z + i % 3 - 1);
+                helper.assertFalse(moving.reaches(chunks, beside, y, () -> { clock[0]++; return true; }), "all of it is below the ground");
+                helper.assertTrue(moving.reaches(chunks, beside, y - 1, () -> { clock[0]++; return true; }), "and level with ground one lower");
+            }
+            helper.assertTrue(lookups[0] == 1, "one read serves all nine chunks, but took " + lookups[0]);
+            helper.assertTrue(clock[0] >= (queued - HighestRead.ALWAYS) / 64, "the clock is watched all the way: " + clock[0]);
+
+            moving.beginTick();
+            clock[0] = 0;
+            helper.assertTrue(moving.reaches(chunks, pos, y, () -> { clock[0]++; return false; }), "what there is no time to read counts as moving");
+            helper.assertTrue(moving.reaches(chunks, pos, y, () -> { clock[0]++; return false; }) && clock[0] == 1 && lookups[0] == 2,
+                    "and isn't tried again in the same tick: " + clock[0] + ", " + lookups[0]);
+            moving.beginTick();
+            helper.assertFalse(moving.reaches(chunks, pos, y, () -> true), "the next tick reads it afresh");
+        }
+        helper.succeed();
+    }
+
+    private static boolean liquidMoves(ChunkSmoothing.LoadedChunks chunks, ChunkPos pos, int lowest) {
+        return new MovingLiquid().reaches(chunks, pos, lowest, () -> true);
+    }
+
+    /** The same chunk saved and loaded again. */
+    private static LevelChunk readBack(ServerLevel level, LevelChunk chunk) {
+        CompoundTag saved = ChunkSerializer.write(level, chunk);
+        var read = ChunkSerializer.read(level, level.getPoiManager(), new RegionStorageInfo("test", level.dimension(), "chunk"), chunk.getPos(), saved);
+        return ((ImposterProtoChunk) read).getWrapped();
     }
 
     /** A real chunk with its eight neighbours, far from everything else, and a 1:5 hill across it. */
