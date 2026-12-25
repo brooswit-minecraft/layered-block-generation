@@ -222,7 +222,7 @@ public final class StreamEdgeGameTests {
         void ready() {
             for (int i = 0; i < 9; i++) {
                 ChunkPos around = new ChunkPos(pos.x + i / 3 - 1, pos.z + i % 3 - 1);
-                helper.assertTrue(loaded(around.x, around.z) != null && level.isPositionEntityTicking(around)
+                helper.assertTrue(loaded(around.x, around.z) != null && level.isPositionEntityTicking(around.getMiddleBlockPosition(0))
                         && !SmoothSlopesListener.hasWorkFor(level, around), "the test's land isn't ready yet at " + around);
             }
         }
