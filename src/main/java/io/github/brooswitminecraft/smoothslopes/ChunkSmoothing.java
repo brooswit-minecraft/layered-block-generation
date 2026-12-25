@@ -212,7 +212,7 @@ public final class ChunkSmoothing {
     private static final Map<ServerLevel, Map<ChunkPos, ChunkPlan>> CHUNK_PROGRESS = new ConcurrentHashMap<>();
 
     /** Shared natural surface/structure snapshot; section cursors and cave halos are allocated lazily. */
-    private static final class ChunkPlan {
+    static final class ChunkPlan {
         final int[][] natural;
         final List<StructureBounds> structures;
         final int highestSurface;
