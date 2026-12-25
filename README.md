@@ -107,6 +107,9 @@ Which blocks are smoothed is data. A mod or data pack adds its own natural block
 Being in the shared list isn't enough by itself: slime and bricks have layers too, and terrain smoothing
 leaves them alone. A block worth less than a full block, like dirt path, is never smoothed.
 
+`src/secondMod` is a small mod that does this. CI builds it, makes a world of its ground on a real server and
+checks every block against the same ground in stone (`scripts/check_second_mod.py`).
+
 ## Install / upgrade pairing
 
 Runs fully standalone with only Layered Blocks installed — **Dynamic

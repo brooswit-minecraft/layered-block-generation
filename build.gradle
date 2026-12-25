@@ -275,8 +275,22 @@ def qaFixtureJar = tasks.register("qaFixtureJar", Jar) {
     archiveVersion = modVersion
     destinationDirectory = layout.buildDirectory.dir("fixtures")
 }
+
+// Another mod's ground for scripts/check_second_mod.py: build/second-mod/secondmod-<version>.jar. It
+// compiles without this mod's classes, as a real one would, and is never in build/libs either.
+sourceSets {
+    secondMod {
+        compileClasspath += sourceSets.main.compileClasspath
+    }
+}
+def secondModJar = tasks.register("secondModJar", Jar) {
+    from(sourceSets.secondMod.output)
+    archiveBaseName = "secondmod"
+    archiveVersion = modVersion
+    destinationDirectory = layout.buildDirectory.dir("second-mod")
+}
 tasks.named("assemble") {
-    dependsOn qaFixtureJar
+    dependsOn qaFixtureJar, secondModJar
 }
 
 tasks.named('runFtfPresetData').configure {
