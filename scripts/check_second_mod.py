@@ -18,8 +18,9 @@ the saved world:
    and changes nothing that already existed.
 3. After a restart all of that is still there, and new ground is smoothed the same way.
 
-Before that, two control worlds with the same seed show how much stone differs from itself: one has its chunks
-loaded in the same way, the other in the opposite order.
+Before that, control worlds with the same seed show how much stone differs from itself: with the chunks loaded
+in the same way, in the opposite order, and with stone and ash changing places. The server loads the overworld
+around spawn by itself before this script can, so only there the order differs from the other dimensions.
 
 Usage: python3 scripts/check_second_mod.py <mod jar> --second-mod <jar> --layered-blocks <jar>
 """
@@ -45,6 +46,7 @@ AIR = "minecraft:air"
 STONE, LAYERED_STONE = "minecraft:stone", "dynamicterrain:layered_stone"
 OBSIDIAN = "minecraft:obsidian"
 MATERIALS = ("ash", "slag", "dust")
+SWAPPED = "stone in the overworld"  # the name of that control world
 COMPARED = 4  # chunks along each side of a compared area
 LEAST = {"surface": 100, "cave floor": 25, "cave ceiling": 25}
 # Underground, a chunk is smoothed by its own caves as they were generated, plus one block of each chunk
@@ -53,10 +55,11 @@ LEAST = {"surface": 100, "cave floor": 25, "cave ceiling": 25}
 # columns only this much may differ, for a wall or gap so thin that two sections of the chunk share it.
 UNDERGROUND_TOLERANCE = 0.02
 # On the edges of chunks the layers can't be compared one by one, only how much was smoothed. The control
-# worlds show what stone does to itself there when its chunks are made in another order: this script prints
-# that first. The ground of the second mod may be this much more or less than stone, and no more blocks may
-# differ than in the control worlds.
-EDGE_TOLERANCE = 0.10
+# worlds show what stone does to itself there when its chunks are made in another order, and this script prints
+# it. In the first run that was up to 2.6% more or fewer blocks and up to 5.2% more or fewer layers, with
+# up to 77% of the blocks different. Ash and slag may be this much more or less than stone. Where they were made
+# in the same way as the stone, no more of their blocks may differ than stone's do between the control worlds.
+EDGE_TOLERANCE = {"blocks": 0.05, "layers": 0.08}
 SLAG_PACK = {
     "pack.mcmeta": {"pack": {"pack_format": 48, "description": "Lets slag be smoothed"}},
     "data/smoothslopes/tags/block/smoothable.json": {"values": ["secondmod:slag_block"]},
@@ -246,14 +249,14 @@ def describe(what, counts):
           f" {counts['different']} blocks differ ({100 * share(counts['different'], counts['one blocks']):.1f}%)", flush=True)
 
 
-def edge_problems(what, counts, most_different):
-    """What is wrong with counts of edges(), where up to most_different of stone's blocks differ in stone too."""
+def edge_problems(what, counts, most_different=None):
+    """What is wrong with counts of edges(). Up to most_different of stone's blocks differ in stone too."""
     problems = []
-    for unit in ("blocks", "layers"):
+    for unit, tolerance in EDGE_TOLERANCE.items():
         stone, got = counts[f"one {unit}"], counts[f"other {unit}"]
-        if not stone or abs(got - stone) > EDGE_TOLERANCE * stone:
+        if not stone or abs(got - stone) > tolerance * stone:
             problems.append(f"{what}: {got} {unit} changed underground on chunk edges, stone {stone}")
-    if counts["different"] > most_different * counts["one blocks"]:
+    if most_different is not None and counts["different"] > most_different * counts["one blocks"]:
         problems.append(f"{what}: {counts['different']} blocks differ from stone underground on chunk edges, which is"
                         f" more than stone differs from itself ({100 * most_different:.1f}% of {counts['one blocks']})")
     return problems
@@ -323,16 +326,17 @@ def changes(before, after):
 # --- Running it on a server --------------------------------------------------------------------
 
 class World:
-    def __init__(self, root):
+    def __init__(self, root, dimensions=None):
         self.folder = Path(root) / "world"
+        self.dimensions = dimensions or DIMENSIONS
 
     def load_backwards(self, server, chunk_x, chunk_z):
         """Loads what load() does chunk by chunk, starting at the other end, in the same order in each dimension."""
         chunks = itertools.product(range(chunk_x + COMPARED, chunk_x - 2, -1), range(chunk_z + COMPARED, chunk_z - 2, -1))
         for x, z in chunks:
-            for dimension, _ in DIMENSIONS.values():
+            for dimension, _ in self.dimensions.values():
                 server.run(f"execute in {dimension} run forceload add {16 * x} {16 * z}", r"[Mm]arked chunk", 60)
-            for dimension, _ in DIMENSIONS.values():
+            for dimension, _ in self.dimensions.values():
                 deadline = time.monotonic() + 60
                 while not server.test(f"in {dimension} if loaded {16 * x} {MIN_Y} {16 * z}"):
                     if time.monotonic() > deadline:
@@ -356,7 +360,7 @@ class World:
         """Loads the area, with one chunk more on each side, in all three dimensions, and keeps it loaded."""
         low = [16 * (chunk - 1) for chunk in (chunk_x, chunk_z)]
         high = [16 * (chunk + COMPARED + 1) - 1 for chunk in (chunk_x, chunk_z)]
-        for dimension, _ in DIMENSIONS.values():
+        for dimension, _ in self.dimensions.values():
             server.run(f"execute in {dimension} run forceload add {low[0]} {low[1]} {high[0]} {high[1]}",
                        r"[Mm]arked \d+ chunks", 180)
 
@@ -364,7 +368,7 @@ class World:
         server.run("save-all flush", r"Saved the game", 120)
         try:
             area = {name: read_area(self.folder / folder, chunk_x, chunk_z)
-                    for name, (_, folder) in DIMENSIONS.items()}
+                    for name, (_, folder) in self.dimensions.items()}
         except (struct.error, zlib.error):
             return None  # the running server was writing this file just then
         return None if None in area.values() else area
@@ -395,13 +399,14 @@ def expect_unchanged(what, before, after):
     print(f"Verified: no block changed: {what}", flush=True)
 
 
-def check_edges(control, first, areas):
+def check_edges(control, first, later):
     """Compares chunk edges underground: stone with stone in other worlds of the same seed, then ash and slag."""
     natural, problems, most_different = first["natural"], [], 0.0
-    worlds = {"the compared world": first["stone"], **{f"chunks loaded {name}": area["stone"] for name, area in control.items()}}
+    swapped = control[SWAPPED]  # stone is in the overworld here, and ash in stone's dimension
     if any(area["natural"] != natural for area in control.values()):
         raise RuntimeError("The control worlds don't have the same ground")
-    for (name, one), (other_name, other) in itertools.combinations(worlds.items(), 2):
+    stones = {"the compared world": first["stone"], **{name: area["stone"] for name, area in control.items()}}
+    for (name, one), (other_name, other) in itertools.combinations(stones.items(), 2):
         print(f"Stone against stone, on chunk edges underground: {name}, {other_name}", flush=True)
         for what, columns in [("all", list(natural)), *((f"where {name} is", columns_of(first, name)) for name in MATERIALS)]:
             counts = edges(natural, one, other, columns)
@@ -413,13 +418,21 @@ def check_edges(control, first, areas):
             problems.append(f"stone differs inside chunks between {name} and {other_name}: {differ} of {changed} blocks")
     if not most_different:
         print("Stone came out the same in every order, so any difference below is a fault", flush=True)
-    areas = {**{f"control world, chunks loaded {name}": (area, ("ash",)) for name, area in control.items()}, **areas}
-    for what, (area, materials) in areas.items():
-        print(f"Against stone in the same world, on chunk edges underground: {what}", flush=True)
+
+    def against_stone(what, stone, area, materials, same_order):
+        print(f"Against stone, on chunk edges underground: {what}", flush=True)
         for material in materials:
-            counts = edges(area["natural"], area["stone"], area["mixed"], columns_of(area, material))
+            counts = edges(area["natural"], stone, area["mixed"], columns_of(area, material))
             describe(material, counts)
-            problems += edge_problems(f"{what}, {material}", counts, most_different)
+            # If stone never differs, neither may anything else, whatever the order.
+            problems.extend(edge_problems(f"{what}, {material}", counts,
+                                          most_different if same_order or not most_different else None))
+
+    against_stone("ash and stone both in the overworld, at spawn", swapped["stone"], first, ("ash",), True)
+    against_stone("ash and stone both outside the overworld", first["stone"], swapped, ("ash",), True)
+    against_stone("at spawn, ash in the overworld and stone outside", first["stone"], first, ("ash",), False)
+    for what, area in later.items():
+        against_stone(what, area["stone"], area, ("ash", "slag"), True)
     if problems:
         raise RuntimeError("Underground on chunk edges:\n" + "\n".join(problems))
 
@@ -429,6 +442,11 @@ def add_slag_pack(world):
         path = world.folder / "datapacks" / "slag" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(content))
+
+
+def properties(preset):
+    return {"level-seed": "1", "level-type": f"secondmod:{preset}", "generate-structures": "false",
+            "online-mode": "false", "max-tick-time": "-1"}
 
 
 def main():
@@ -442,18 +460,21 @@ def main():
     spawn, reloaded, restarted = (-2, -2), (200, 200), (400, 400)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         root = Path(directory)
-        neoforge.install(root, neoforge.neo_version(Path(__file__).resolve().parent.parent),
-                         {"level-seed": "1", "level-type": "secondmod:ground", "generate-structures": "false",
-                          "online-mode": "false", "max-tick-time": "-1"})
+        neoforge.install(root, neoforge.neo_version(Path(__file__).resolve().parent.parent), properties("ground"))
         neoforge.set_mods(root, args.mod, args.layered_blocks, args.second_mod)
         world = World(root)
 
         control = {}
-        for name, load in (("in the same way", world.load), ("backwards", world.load_backwards)):
+        swapped = World(root, {"stone": DIMENSIONS["mixed"], "mixed": DIMENSIONS["stone"], "natural": DIMENSIONS["natural"]})
+        for name, preset, made, load in (
+                (SWAPPED, "stone_in_overworld", swapped, swapped.load),
+                ("chunks loaded in the same way", "ground", world, world.load),
+                ("chunks loaded backwards", "ground", world, world.load_backwards)):
+            neoforge.write_properties(root, properties(preset))
             with neoforge.Server(root) as server:
                 load(server, *spawn)
-                control[name] = world.settle_control(server, *spawn)
-            print(f"The control world with its chunks loaded {name} is finished", flush=True)
+                control[name] = made.settle_control(server, *spawn)
+            print(f"The control world is finished: {name}", flush=True)
             shutil.rmtree(world.folder)  # the next server starts a new world with the same seed
 
         with neoforge.Server(root) as server:
@@ -482,8 +503,7 @@ def main():
             expect_unchanged("ground around spawn, after a restart", first, world.read(server, *spawn))
             expect_unchanged("ground made after the reload, after a restart", second, world.read(server, *reloaded))
 
-    check_edges(control, first, {"new world": (first, ("ash",)), "after /reload": (second, ("ash", "slag")),
-                                 "after a restart": (third, ("ash", "slag"))})
+    check_edges(control, first, {"after /reload": second, "after a restart": third})
     print("Verified: underground on chunk edges, the second mod's ground is smoothed as much as stone", flush=True)
 
 

@@ -215,26 +215,35 @@ class TestChunkEdges(unittest.TestCase):
         self.assertEqual(self.problems(change, 0.5), [])
 
     def test_whole_check_on_right_and_wrong_ground(self):
-        def run(control, change=None):
+        def world(stone=False, ash=False, columns=lambda x, z: x == 0 or z == 0):
             area = ground()
-            if change:
-                area["mixed"][0, 0] = put(area["mixed"][0, 0], 9, change)
+            for x, z in filter(lambda column: columns(*column), area["stone"]):
+                layers = 11 if (x + z) % 2 else 13  # as much up as down
+                if stone:
+                    area["stone"][x, z] = put(area["stone"][x, z], 9, layered(layers, "floor"))
+                if ash and x < 10:
+                    area["mixed"][x, z] = put(area["mixed"][x, z], 9, f"secondmod:layered_ash[anchor=floor,layers={layers}]")
+            return area
+
+        def run(first, swapped, backwards):
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                check.check_edges({"in the same way": control, "backwards": control}, area, {"new world": (area, ("ash",))})
+                check.check_edges({"backwards": backwards, check.SWAPPED: swapped}, first, {})
             return out.getvalue()
-        self.assertIn("Stone came out the same in every order", run(ground()))
+
+        self.assertIn("Stone came out the same in every order", run(ground(), ground(), ground()))
         with self.assertRaisesRegex(RuntimeError, "more than stone differs from itself"):
-            run(ground(), "secondmod:layered_ash[anchor=floor,layers=11]")
-        control = ground()
-        control["stone"] = {(x, z): put(blocks, 9, layered(11, "floor")) if x == 0 else blocks
-                            for (x, z), blocks in control["stone"].items()}
-        self.assertNotIn("same in every order", run(control, "secondmod:layered_ash[anchor=floor,layers=11]"))
-        control["stone"] = {column: put(blocks, 9, layered(11, "floor")) for column, blocks in control["stone"].items()}
+            run(world(ash=True), ground(), ground())
+        # Ash may do in the overworld what stone does in the overworld.
+        self.assertNotIn("same in every order", run(world(ash=True), world(stone=True), ground()))
+        # But not something that stone does in no world of the same order.
+        with self.assertRaisesRegex(RuntimeError, "both outside the overworld, ash: .* more than stone differs from itself"):
+            run(ground(), world(ash=True), world(stone=True, columns=lambda x, z: x == 0))
         with self.assertRaisesRegex(RuntimeError, "stone differs inside chunks"):
-            run(control)
-        control["natural"][3, 3] = put(control["natural"][3, 3], 0, AIR)
+            run(ground(), ground(), world(stone=True, columns=lambda x, z: True))
+        other = ground()
+        other["natural"][3, 3] = put(other["natural"][3, 3], 0, AIR)
         with self.assertRaisesRegex(RuntimeError, "same ground"):
-            run(control)
+            run(ground(), ground(), other)
 
 
 class TestSecondModData(unittest.TestCase):
@@ -247,6 +256,15 @@ class TestSecondModData(unittest.TestCase):
         self.assertEqual(shapes[0], shapes[1])
         self.assertEqual(shapes[0], shapes[2])
         self.assertEqual((shapes[0][0]["min_y"], shapes[0][0]["height"]), (check.MIN_Y, HEIGHT))
+
+    def test_in_the_second_preset_only_stone_and_ash_change_places(self):
+        folder = ROOT / "src/secondMod/resources/data/secondmod/worldgen/world_preset"
+        ground, swapped = (check.json.loads((folder / f"{name}.json").read_text())["dimensions"]
+                           for name in ("ground", "stone_in_overworld"))
+        overworld, stone = swapped["minecraft:overworld"], swapped["secondmod:stone"]
+        swapped["minecraft:overworld"], swapped["secondmod:stone"] = stone, overworld
+        self.assertEqual(swapped, ground)
+        self.assertEqual(overworld["generator"]["settings"], "secondmod:stone")
 
 
 if __name__ == "__main__":
