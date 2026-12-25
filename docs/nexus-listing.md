@@ -29,14 +29,14 @@ The version, file and SHA-256 were the newest on December 23, 2026. For a later 
 
 | Mod | Mod ID | Oldest version | Add it as |
 | --- | --- | --- | --- |
-| Layered Blocks | `layeredslopes` | 0.4.0 | Nexus requirement: https://www.nexusmods.com/minecraft/mods/1624 |
+| Layered Blocks | `layeredslopes` | 0.9.0 | Nexus requirement: https://www.nexusmods.com/minecraft/mods/1624 |
 
 Layered Blocks 0.8.0 is on Nexus as mod 1624. Don't upload another mod's jar to this page.
 
 ## Summary
 
 ```text
-Smooths the one-block steps of newly generated terrain and caves with thin layers, in every dimension. Needs Layered Blocks 0.4.0 or newer.
+Smooths the one-block steps of newly generated terrain and caves with thin layers, in every dimension. Needs Layered Blocks 0.9.0 or newer.
 ```
 
 ## Description
@@ -49,7 +49,7 @@ New terrain comes out smoother: where the ground would step up or down by a whol
 [b]Requirements[/b]
 [list]
 [*]Minecraft 1.21.1 with NeoForge 21.1.250 or newer
-[*][url=https://www.nexusmods.com/minecraft/mods/1624]Layered Blocks[/url] 0.4.0 or newer
+[*][url=https://www.nexusmods.com/minecraft/mods/1624]Layered Blocks[/url] 0.9.0 or newer
 [/list]
 Install both on the server and on every client.
 
