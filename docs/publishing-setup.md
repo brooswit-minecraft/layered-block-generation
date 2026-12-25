@@ -106,7 +106,7 @@ A site can't be enabled while any of its lines is blank, the required mods' line
 - **Layered Blocks on CurseForge:** `curseforge_layered_blocks_project_id` and
   `curseforge_layered_blocks_project_slug`, blank until its project is approved.
 - **Layered Blocks on Nexus:** filled in. Before each upload the run also checks that its page still offers
-  0.9.0 or newer, and names that as the requirement.
+  0.11.0 or newer, and names that as the requirement.
 
 Merging that pull request sends nothing: it has no changelog fragment, so it makes no release. The next release
 is the first one offered. To send an existing version, run the workflow by hand on `main` with `send` on.

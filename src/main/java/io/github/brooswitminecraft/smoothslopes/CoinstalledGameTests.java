@@ -4,15 +4,19 @@ import java.util.Arrays;
 import java.util.List;
 
 import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
+import io.github.brooswitminecraft.layeredslopes.LayeredMaterials;
 import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -45,9 +49,48 @@ public final class CoinstalledGameTests {
                 "SmoothMaterials.layeredFor(GRASS_BLOCK) must resolve to Layered Slopes' own LAYERED_GRASS");
         helper.assertTrue(SmoothMaterials.layeredFor(Blocks.STONE) == LayeredSlopesMod.LAYERED_STONE.get(),
                 "SmoothMaterials.layeredFor(STONE) must resolve to Layered Slopes' own LAYERED_STONE");
+        onlyListedBlocksAreSmoothed(helper);
         requestedMaterialsGoThroughRealSmoothing(helper);
         bedrockBoundaryAndSurfaceStaySafe(helper);
         helper.succeed();
+    }
+
+    /** Every block terrain smoothing changes, by the name it shares with its layers. Two more don't share one: see the test. */
+    private static final String SMOOTHED = "dirt sand gravel stone cobblestone smooth_stone deepslate cobbled_deepslate terracotta "
+            + "red_terracotta orange_terracotta yellow_terracotta brown_terracotta white_terracotta "
+            + "light_gray_terracotta magenta_terracotta light_blue_terracotta lime_terracotta pink_terracotta "
+            + "gray_terracotta cyan_terracotta purple_terracotta blue_terracotta green_terracotta black_terracotta "
+            + "red_sand ice packed_ice snow_block coarse_dirt podzol mycelium mud clay sandstone red_sandstone tuff "
+            + "andesite granite diorite netherrack blackstone end_stone sculk warped_nylium crimson_nylium basalt "
+            + "soul_sand soul_soil glowstone bedrock";
+
+    /**
+     * Looks at every block in the game. The blocks smoothing changes, and what each becomes, are now data
+     * (this mod's tags and Layered Blocks' shared list), so a stray entry in either would show up here.
+     */
+    private static void onlyListedBlocksAreSmoothed(GameTestHelper helper) {
+        var expected = new java.util.HashMap<Block, Block>();
+        for (String name : SMOOTHED.split(" "))
+            expected.put(block("minecraft", name), block(LayeredSlopesMod.LEGACY_NAMESPACE, "layered_" + name));
+        expected.put(Blocks.GRASS_BLOCK, LayeredSlopesMod.LAYERED_GRASS.get());
+        expected.put(Blocks.ROOTED_DIRT, LayeredSlopesMod.LAYERED_DIRT.get());
+        for (Block block : BuiltInRegistries.BLOCK) {
+            Block underground = SmoothMaterials.layeredFor(block);
+            Block surface = SmoothMaterials.surfaceLayeredFor(block);
+            helper.assertTrue(underground == expected.get(block),
+                    block + " must become " + expected.get(block) + " in caves, not " + underground);
+            Block onSurface = block == Blocks.MOSSY_COBBLESTONE ? LayeredSlopesMod.LAYERED_MOSSY_COBBLESTONE.get() : expected.get(block);
+            helper.assertTrue(surface == onSurface, block + " must become " + onSurface + " on open ground, not " + surface);
+        }
+        // These have layers in the shared list, and smoothing must still leave them alone.
+        for (Block block : List.of(Blocks.CALCITE, Blocks.MOSS_BLOCK, Blocks.STONE_BRICKS, Blocks.DIRT_PATH))
+            helper.assertTrue(LayeredMaterials.formOf(block.defaultBlockState()).isPresent()
+                    && SmoothMaterials.surfaceLayeredFor(block) == null, block + " has layers but isn't terrain to smooth");
+    }
+
+    private static Block block(String namespace, String name) {
+        return BuiltInRegistries.BLOCK.getOptional(ResourceLocation.fromNamespaceAndPath(namespace, name))
+                .orElseThrow(() -> new IllegalStateException("no block " + namespace + ":" + name));
     }
 
     /** Actual production interior transition on both anchors for each available new material. */
@@ -60,7 +103,7 @@ public final class CoinstalledGameTests {
         for(var e:materials.entrySet()) {
             var expected=net.minecraft.core.registries.BuiltInRegistries.BLOCK.getOptional(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("dynamicterrain",e.getValue())).orElse(null);
             var layered=SmoothMaterials.layeredFor(e.getKey());helper.assertTrue(layered==expected,"exact registered mapping for "+e.getKey());
-            if(layered==null)continue; // deliberately compatible with the older compile-time core pin
+            helper.assertTrue(layered!=null,"the oldest accepted Layered Blocks has layers for "+e.getKey());
             for(boolean ceiling:new boolean[]{false,true}) {
                 int y=level.getMinBuildHeight()+30;BlockPos top=new BlockPos(x,y,z),open=ceiling?top.below():top.above(),support=ceiling?top.above():top.below();
                 level.setBlock(top,e.getKey().defaultBlockState(),2);level.setBlock(open,Blocks.AIR.defaultBlockState(),2);level.setBlock(support,Blocks.STONE.defaultBlockState(),2);

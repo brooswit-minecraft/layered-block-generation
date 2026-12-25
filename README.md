@@ -21,7 +21,7 @@ below), `CaveTransitionMath` (cave-floor/overhang-ceiling math),
 `NaturalHeights` (the land as it was generated, saved with each chunk),
 `SmoothColumnRules`/`SurfaceSmoother` (the pure column/height decisions),
 `StructureBounds`/`StructureProtection` (structure-footprint protection), and
-`SmoothMaterials` (a worldgen-only base-block -> layered-block lookup). It
+`SmoothMaterials` (which natural blocks may be smoothed, and into which layers). It
 replaces 1-block steps on newly generated surfaces, and on underground cave
 floors/ceilings, in every dimension, with
 [Layered Blocks](https://github.com/brooswit-minecraft/layered-blocks)
@@ -93,6 +93,19 @@ namespaces, migration checks and networking IDs did not. Existing worlds and
 modpacks keep recognizing this mod exactly as before — do not install this
 alongside any build still published under the old repository as a separate
 mod; they are the same mod.
+
+## Smoothing another mod's terrain
+
+Which blocks are smoothed is data. A mod or data pack adds its own natural block with two entries:
+
+1. **Its layers**, in Layered Blocks' shared list (`data/layeredslopes/data_maps/block/layered_form.json`, see
+   [Layered Blocks' layer guide](https://github.com/brooswit-minecraft/layered-blocks/blob/main/docs/layer-api.md)).
+2. **Permission to smooth it**, in this mod's block tag `smoothslopes:smoothable`, or `smoothslopes:smoothable_surface`
+   for open ground only (use that one if the block also forms unprotected rooms underground, as mossy
+   cobblestone does).
+
+Being in the shared list isn't enough by itself: slime and bricks have layers too, and terrain smoothing
+leaves them alone. A block worth less than a full block, like dirt path, is never smoothed.
 
 ## Install / upgrade pairing
 
