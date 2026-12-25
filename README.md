@@ -133,6 +133,11 @@ are confirmed to have actually run and passed):
   actual vanilla registry behaviour for `Structure.adjustBoundingBox`,
   which `ChunkSmoothing`'s own structure-footprint guard relies on,
   against the real registered vanilla structures.
+- `podzolAndMossyBouldersSmoothOnOpenGround` and
+  `builtMossyCobblestoneStaysWhole` — podzol and mossy cobblestone ground
+  smooths into its own layers in the surface pass, while mossy cobblestone in
+  a structure footprint, on a cave floor or ceiling, or in a chunk that
+  already existed is left alone, as is ground under a plant or water.
 
 Exact-release FreeTerraForged acceptance (`ci.yml`'s `freeterraforged-acceptance`
 job, `tools/freeterraforged-acceptance/ftf_acceptance.py`): FreeTerraForged

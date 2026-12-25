@@ -38,6 +38,12 @@ final class SectionSchedule {
 
     boolean isEmpty() { return active.isEmpty() && waiting.isEmpty(); }
 
+    /** Whether any section of this chunk column is queued, ready or waiting. */
+    boolean hasWorkFor(int chunkX, int chunkZ) {
+        return java.util.stream.Stream.concat(active.keySet().stream(), waiting.stream())
+                .anyMatch(section -> section.x() == chunkX && section.z() == chunkZ);
+    }
+
     void prioritize(Collection<Section> positions) {
         List<Section> next = positions.stream().distinct()
                 .sorted(java.util.Comparator.comparingInt(Section::x).thenComparingInt(Section::y)
