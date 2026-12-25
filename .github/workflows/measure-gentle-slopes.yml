@@ -6,22 +6,37 @@ on:
 permissions:
   contents: read
 jobs:
-  heights:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        land: [ftf]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: gradle
+        with: {distribution: temurin, java-version: "21", cache: gradle}
+      - run: ./gradlew build --no-daemon
+      - run: |
+          set -o pipefail
+          ./gradlew runGameTestServer --no-daemon 2>&1 | tee gametest.log | grep -v "^$" | tail -n 150
+          python3 scripts/check_gametest_count.py gametest.log
+  smoothed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        land: [vanilla, ftf]
+        version: [main, candidate]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: "21", cache: gradle}
+      - if: matrix.version == 'main'
+        run: |
+          git fetch -q origin 8fc772825d5cfd0a440c2eb27ca6f83d6f03253a --depth=1
+          rm -rf src/main && git checkout 8fc772825d5cfd0a440c2eb27ca6f83d6f03253a -- src/main
+      - run: python3 tools/slope-measure/instrument.py .
       - if: matrix.land == 'ftf'
         run: ./gradlew runFtfPresetData --no-daemon
-      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} off 80 build/ftf-preset-data/freeterraforged_default_preset
+      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} on 900 build/ftf-preset-data/freeterraforged_default_preset
       - if: failure()
         run: tail -n 80 slopes-*.log

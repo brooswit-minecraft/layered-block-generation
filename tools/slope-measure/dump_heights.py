@@ -15,6 +15,20 @@ _connect = ftf.socket.create_connection
 ftf.socket.create_connection = lambda address, timeout=None: _connect(address, timeout=300)
 
 
+def settled(cmd, log, limit):
+    """Runs the server's ticks as fast as they go until the surface work stops shrinking."""
+    print(cmd("tick query")[0].replace('\n', ' '), flush=True)
+    cmd("tick sprint 200000")
+    start = time.time(); last = None; same = 0
+    while time.time() - start < limit and same < 4:
+        time.sleep(10)
+        stats = [l[l.index('SLOPESTAT'):].strip() for l in log.read_text(errors='replace').splitlines() if 'SLOPESTAT' in l]
+        now = stats[-1].split(' surfaces=')[1].split()[0] if stats else None
+        same = same + 1 if now == last else 0; last = now
+    cmd("tick sprint stop")
+    print('\n'.join(stats[::max(1, len(stats) // 60)]), flush=True); print('LAST', stats[-1], flush=True)
+
+
 def main():
     repo = Path(sys.argv[1]).resolve(); land = sys.argv[2]; smoothing = sys.argv[3] == 'on'; settle = int(sys.argv[4])
     level = f"slopes-{land}"; game = repo / 'run'
@@ -30,13 +44,17 @@ def main():
     try:
         for cx, cz in SITES:
             print(cmd(f"forceload add {cx*16} {cz*16} {(cx+SIZE-1)*16} {(cz+SIZE-1)*16}")[0], flush=True)
-        for _ in range(settle // 20):
-            time.sleep(20); print(cmd("tick query")[0].replace('\n', ' '), flush=True)
+        if smoothing:
+            settled(cmd, Path(f'{level}.log'), settle)
+        else:
+            for _ in range(settle // 20):
+                time.sleep(20); print(cmd("tick query")[0].replace('\n', ' '), flush=True)
         print(cmd("save-all flush")[0], flush=True)
         time.sleep(5)
     finally:
         ftf.stop_server(process, log, 25590)
     region = game / level / 'region'
+    print('REGIONBYTES', sum(f.stat().st_size for f in region.glob('*.mca')))
     for n, (cx, cz) in enumerate(SITES):
         heights = [[0] * (SIZE * 16) for _ in range(SIZE * 16)]; cover = [bytearray(SIZE * 16) for _ in range(SIZE * 16)]
         missing = 0
