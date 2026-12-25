@@ -304,6 +304,8 @@ public final class GentleSlopeGameTests {
         LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
         int base = level.getMinBuildHeight() + 40;
         withoutSavedHeights(chunk, () -> {
+            int stoppedOnGrass = 0;
+            int stoppedOnSnow = 0;
             for (int shift = 0; shift < 3; shift++) {
                 int moved = shift;
                 // 1 in 3, so that the grounds and the rises and drops meet in every combination.
@@ -311,8 +313,6 @@ public final class GentleSlopeGameTests {
                 mixedStrip(level, chunk, hill, base);
                 int writes = finish(level, chunk, stripProgress(chunk, hill));
                 List<BlockState> whole = strip(level, chunk, base);
-                int stoppedOnGrass = 0;
-                int stoppedOnSnow = 0;
                 for (int stop = 0; stop <= writes; stop++) {
                     mixedStrip(level, chunk, hill, base);
                     writesUntil(level, chunk, stripProgress(chunk, hill), stop);
@@ -330,9 +330,10 @@ public final class GentleSlopeGameTests {
                         helper.assertFalse(SmoothSlopesAttachments.heightsOf(chunk).halfRaised(dx, 8), "nothing may stay marked at " + dx);
                     }
                 }
-                helper.assertTrue(stoppedOnGrass > 0 && stoppedOnSnow > 0,
-                        "some stops must fall between a column's two writes: grass " + stoppedOnGrass + ", snow " + stoppedOnSnow);
             }
+            // Each shift raises other columns, so only all three together must have met both grounds.
+            helper.assertTrue(stoppedOnGrass > 0 && stoppedOnSnow > 0,
+                    "some stops must fall between a column's two writes: grass " + stoppedOnGrass + ", snow " + stoppedOnSnow);
         });
         clearStrip(level, chunk, base);
         helper.succeed();
