@@ -1,30 +1,53 @@
 name: Measure gentle slopes
-# Measurement branch only, never merged.
+# Measurement branch only, never merged. The Sickos pack is only read: a throwaway server on the runner.
 on:
   push:
     branches: [measure-gentle-slopes]
 permissions:
   contents: read
 jobs:
-  smoothed:
+  pack:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        land: [vanilla]
-        version: [main, candidate, restart]
+        version: [main, candidate]
+        copy: [1, 2]
     steps:
       - uses: actions/checkout@v4
+        with: {path: lbg, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: brooswit-minecraft/sickos, ref: 5e0c17371b99aec9848065fe06a3fc93c90e0c0b, path: pack, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
       - uses: actions/setup-java@v5
         with: {distribution: temurin, java-version: "21", cache: gradle}
-      - if: matrix.version == 'main'
+      - working-directory: lbg
         run: |
-          git fetch -q origin e750a50704c16a9a5134f5cd3f47291056f7377f --depth=1
-          rm -rf src/main && git checkout e750a50704c16a9a5134f5cd3f47291056f7377f -- src/main
-      - run: python3 tools/slope-measure/instrument.py .
-      - if: matrix.land == 'ftf'
-        run: ./gradlew runFtfPresetData --no-daemon
-      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} ${{ matrix.version == 'off' && 'off' || 'on' }} 900 build/ftf-preset-data/freeterraforged_default_preset ${{ matrix.version }}
+          if [ ${{ matrix.version }} = main ]; then
+            git fetch -q origin e750a50704c16a9a5134f5cd3f47291056f7377f --depth=1
+            rm -rf src/main && git checkout e750a50704c16a9a5134f5cd3f47291056f7377f -- src/main
+          fi
+          python3 tools/slope-measure/instrument.py .
+          python3 tools/slope-measure/instrument_pack.py .
+          ./gradlew jar -Pmod_version=0.9.1 --no-daemon
+          ls build/libs
+      - name: Fetch the pinned official packwiz installer
+        working-directory: pack
+        run: |
+          mkdir -p build/tools build/out
+          curl -fsSL --retry 3 -o build/tools/bootstrap.jar https://github.com/packwiz/packwiz-installer-bootstrap/releases/download/v0.0.3/packwiz-installer-bootstrap.jar
+          curl -fsSL --retry 3 -o build/tools/installer.jar https://github.com/packwiz/packwiz-installer/releases/download/v0.5.14/packwiz-installer.jar
+          sha256sum -c <<'SUMS'
+          a8fbb24dc604278e97f4688e82d3d91a318b98efc08d5dbfcbcbcab6443d116c  build/tools/bootstrap.jar
+          c9f646908d340d84773948a9a7d98bc1dae250d35e1016dc6e2b8459760b5598  build/tools/installer.jar
+          SUMS
+      - working-directory: pack
+        run: |
+          python3 scripts/prove_sickos_world.py --work build/w --bootstrap build/tools/bootstrap.jar --installer build/tools/installer.jar > out.txt 2>&1 || { tail -40 out.txt; exit 1; }
+          rm build/w/server/mods/smoothslopes-0.9.0.jar
+          cp $(ls ../lbg/build/libs/smoothslopes-0.9.1.jar) build/w/server/mods/
+          python3 ../lbg/tools/slope-measure/pack_grow.py build/w/server build/out
       - if: failure()
-        run: tail -n 80 slopes-*.log
+        run: tail -n 60 pack/build/w/extra-logs/*.log
