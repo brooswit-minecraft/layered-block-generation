@@ -16,9 +16,6 @@ final class NaturalHeights {
     private static final int BITS = 13;
     private static final int MASK = (1 << BITS) - 1;
     private static final int EDITED = 1 << (2 * BITS);
-    private static final int HALF_RAISED = EDITED << 1;
-    private static final int GROUND_KIND = 2 * BITS + 2;
-    private static final int HALF = HALF_RAISED | 7 << GROUND_KIND;
 
     private final int[] columns;
     private boolean pending;
@@ -72,33 +69,8 @@ final class NaturalHeights {
         if (!pending || edited(x, z) || Math.abs(y - ground(x, z)) > 2) {
             return false;
         }
-        // An edit also ends a raise that is between its two writes: whatever stands there now is
-        // somebody's own, even where it is the very same block again.
-        columns[x * 16 + z] = columns[x * 16 + z] & ~HALF | EDITED;
+        columns[x * 16 + z] |= EDITED;
         return true;
-    }
-
-    /**
-     * Whether this column got its new layer while the grass or thin snow under that layer still
-     * waits to be converted. Saved, because a restart between those two writes finds the layer in
-     * place and could not tell this column from one that is finished.
-     */
-    boolean halfRaised(int x, int z) {
-        return (columns[x * 16 + z] & HALF_RAISED) != 0;
-    }
-
-    /** Which ground stood under the new layer when it was written, see {@link #halfRaise}. */
-    int halfRaisedGround(int x, int z) {
-        return columns[x * 16 + z] >> GROUND_KIND & 7;
-    }
-
-    /** @param ground 0 to 7, telling apart the grounds that get converted */
-    void halfRaise(int x, int z, int ground) {
-        columns[x * 16 + z] = columns[x * 16 + z] & ~HALF | HALF_RAISED | (ground & 7) << GROUND_KIND;
-    }
-
-    void endHalfRaise(int x, int z) {
-        columns[x * 16 + z] &= ~HALF;
     }
 
     boolean pending() {

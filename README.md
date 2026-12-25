@@ -172,10 +172,10 @@ are confirmed to have actually run and passed):
   already existed is left alone, as is ground under a plant or water.
 - `GentleSlopeGameTests`: generated 1:5 and 1:10 hills have no step over a
   quarter and an eighth of a block in their real collision shapes and a cliff
-  stays a cliff; short grass goes only where the ground moves; ground a player
-  built on stays, also between the two writes that raise grass or thin snow; a
-  restart resumes unfinished surfaces only, and a stop after any single write
-  ends like a run nobody stopped; and two chunks
+  stays a cliff; short grass goes only where the ground moves; grass and thin
+  snow are raised together with their ground or not at all, and what a player
+  does to a column before or after stays; a restart resumes unfinished surfaces
+  only, and a stop at any point ends like a run nobody stopped; and two chunks
   meet the same way whichever comes first, with an unloaded neighbour waited for
   and never loaded.
 
