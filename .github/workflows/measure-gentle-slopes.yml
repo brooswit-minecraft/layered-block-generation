@@ -12,8 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [main, candidate]
-        copy: [1, 2]
+        include:
+          - {version: reviewed, commit: b184cb645fefb7937a81bcc89fd2bc4348576236}
+          - {version: bounded, commit: a0dc3d004499b3a5a4355802f6c4c9cbb656c8bc}
     steps:
       - uses: actions/checkout@v4
         with: {path: lbg, persist-credentials: false}
@@ -25,12 +26,11 @@ jobs:
         with: {distribution: temurin, java-version: "21", cache: gradle}
       - working-directory: lbg
         run: |
-          if [ ${{ matrix.version }} = main ]; then
-            git fetch -q origin e750a50704c16a9a5134f5cd3f47291056f7377f --depth=1
-            rm -rf src/main && git checkout e750a50704c16a9a5134f5cd3f47291056f7377f -- src/main
-          fi
+          git fetch -q origin ${{ matrix.commit }} --depth=1
+          rm -rf src/main && git checkout ${{ matrix.commit }} -- src/main
           python3 tools/slope-measure/instrument.py .
           python3 tools/slope-measure/instrument_pack.py .
+          python3 tools/slope-measure/instrument_scan.py .
           ./gradlew jar -Pmod_version=0.9.1 --no-daemon
           ls build/libs
       - name: Fetch the pinned official packwiz installer

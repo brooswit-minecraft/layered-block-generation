@@ -22,8 +22,8 @@ for n, (x, z) in enumerate(((320, 320), (-640, 320), (320, -640), (-640, -640)))
         print("RESULT patch", n, "error", e, flush=True)
     log = root.parent / "extra-logs" / f"patch{n}.log"
     if log.is_file():
-        lines = [l for l in log.read_text(errors="replace").splitlines() if "WETNOW" in l or "SLOPESTAT" in l or "UNDERLIQUID" in l]
+        lines = [l for l in log.read_text(errors="replace").splitlines() if "WETNOW" in l or "SLOPESTAT" in l or "UNDERLIQUID" in l or "SCANSTAT" in l]
         wet = [l for l in lines if "WETNOW" in l]
         print(f"PATCH {n} writes that got wet: {len(wet)}")
-        for l in wet[:150]: print("  ", l[l.index("WETNOW"):][:900])
-        for l in [l for l in lines if "SLOPESTAT" in l]: print("  ", l[l.index("SLOPESTAT"):])
+        for l in wet: print("  ", l[l.index("WETNOW"):][:900])
+        for l in [l for l in lines if "SLOPESTAT" in l or "SCANSTAT" in l]: print("  ", l[l.index("STAT") - 5:])
