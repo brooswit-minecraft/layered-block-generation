@@ -39,3 +39,6 @@ sub('SmoothSlopesListener.java',
     }
     private static void onChunkLoadReal(ChunkEvent.Load event) {
 '''))
+sub('ChunkSmoothing.java', ('        BlockState oldState = chunk.setBlockState(pos, newState, false);\n', '''        if (Math.abs(pos.getX() - 743) <= 1 && Math.abs(pos.getZ() + 3733) <= 1) System.out.println("MODWRITE " + pos + " " + chunk.getBlockState(pos) + " -> " + newState);
+        BlockState oldState = chunk.setBlockState(pos, newState, false);
+'''))

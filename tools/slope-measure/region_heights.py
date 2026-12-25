@@ -116,3 +116,18 @@ def columns(region_dir, cx, cz, min_y=-64):
                     out[i] = [k]  # the block right above whatever is found next
         if left == 0: break
     return [c if c is not None and len(c) == 2 else (0, 0) for c in out]
+
+
+def names(region_dir, cx, cz, dx, dz, y0, y1):
+    """Block names of one column, bottom up."""
+    nbt = chunk_nbt(region_dir, cx, cz); out = []
+    for y in range(y0, y1):
+        s = next((s for s in nbt['sections'] if s['Y'] == y >> 4), None); bs = s['block_states']; pal = bs['palette']
+        i = ((y & 15) * 256) + dz * 16 + dx
+        if 'data' in bs:
+            bits = max(4, (len(pal) - 1).bit_length()); per = 64 // bits
+            e = pal[(bs['data'][i // per] >> ((i % per) * bits)) & ((1 << bits) - 1)]
+        else: e = pal[0]
+        p = e.get('Properties', {})
+        out.append(f"{y}:{e['Name'].split(':')[1]}" + (f"[{p['layers']}]" if 'layers' in p else '') + (f"<{p['level']}>" if 'level' in p else ''))
+    return ' '.join(out)

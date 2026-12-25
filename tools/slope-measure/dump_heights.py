@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).parent)); sys.path.insert(0, str(Path(__fi
 import ftf_acceptance as ftf
 import region_heights
 
-SITES = [(0, 0), (160, 0), (0, 200), (-190, 120), (300, 300), (-300, 0), (40, -240), (-120, -160)]  # chunk positions, 12 x 12 chunks each
+SITES = [(40, -240)]  # chunk positions, 12 x 12 chunks each
 SIZE = 12
 
 
@@ -70,6 +70,10 @@ def main():
         ftf.stop_server(process, log, 25590)
     region = game / level / 'region'
     print('REGIONBYTES', sum(f.stat().st_size for f in region.glob('*.mca')))
+    print('MODWRITES', [l.strip() for l in Path(f'{level}.log').read_text(errors='replace').splitlines() if 'MODWRITE' in l])
+    for x in range(102, 105):
+        for z in range(106, 109):
+            print('NAMES', x, z, region_heights.names(region, 40 + x // 16, -240 + z // 16, x % 16, z % 16, 44, 52))
     for n, (cx, cz) in enumerate(SITES):
         heights = [[0] * (SIZE * 16) for _ in range(SIZE * 16)]; cover = [bytearray(SIZE * 16) for _ in range(SIZE * 16)]
         missing = 0
