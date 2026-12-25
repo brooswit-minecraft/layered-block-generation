@@ -12,17 +12,22 @@ smoothing does to this ground, the obsidian one what the ground was before. Bloc
 the saved world:
 
 1. In a new world (its spawn chunks are made while the server is still starting), ash became what stone
-   became, with the same layers in the same places (at the edges of chunks underground: about as many,
-   see UNDERGROUND_TOLERANCE), and slag and dust are untouched.
+   became, with the same layers in the same places (at the edges of chunks underground: as many, see
+   EDGE_TOLERANCE), and slag and dust are untouched.
 2. A data pack that adds slag to the tag, taken in with /reload, makes new slag ground smooth like stone,
    and changes nothing that already existed.
 3. After a restart all of that is still there, and new ground is smoothed the same way.
+
+Before that, two control worlds with the same seed show how much stone differs from itself: one has its chunks
+loaded in the same way, the other in the opposite order.
 
 Usage: python3 scripts/check_second_mod.py <mod jar> --second-mod <jar> --layered-blocks <jar>
 """
 import argparse
 import gzip
+import itertools
 import json
+import shutil
 import struct
 import tempfile
 import time
@@ -44,11 +49,14 @@ COMPARED = 4  # chunks along each side of a compared area
 LEAST = {"surface": 100, "cave floor": 25, "cave ceiling": 25}
 # Underground, a chunk is smoothed by its own caves as they were generated, plus one block of each chunk
 # beside it, and those may be finished already. So the outer columns of a chunk depend on which chunk was
-# smoothed first, which is up to the server's timing, in stone just as in any other ground. They can't be
-# compared layer by layer: there it only has to be about as much, and only of the right material. In all
-# other columns this much may differ, for a wall or gap so thin that two sections of the chunk share it.
+# smoothed first, which is up to the server's timing, in stone just as in any other ground. In all other
+# columns only this much may differ, for a wall or gap so thin that two sections of the chunk share it.
 UNDERGROUND_TOLERANCE = 0.02
-EDGE_SHARE = 0.5
+# On the edges of chunks the layers can't be compared one by one, only how much was smoothed. The control
+# worlds show what stone does to itself there when its chunks are made in another order: this script prints
+# that first. The ground of the second mod may be this much more or less than stone, and no more blocks may
+# differ than in the control worlds.
+EDGE_TOLERANCE = 0.10
 SLAG_PACK = {
     "pack.mcmeta": {"pack": {"pack_format": 48, "description": "Lets slag be smoothed"}},
     "data/smoothslopes/tags/block/smoothable.json": {"values": ["secondmod:slag_block"]},
@@ -168,6 +176,89 @@ def expected(stone_block, material):
     return renamed.get(name, "?" + name) + bracket + properties
 
 
+def surface(natural):
+    """The height of the ground in this column, and whether it is thick enough to compare on its own."""
+    top = max(height for height, block in enumerate(natural) if block == OBSIDIAN)
+    # With so thin a roof, a cave right under it can decide what happens on top.
+    return top, natural[top - 2:top + 1] == (OBSIDIAN,) * 3
+
+
+def on_edge(x, z):
+    """Whether this column touches another chunk."""
+    return bool({x & 15, z & 15} & {0, 15})
+
+
+def columns_of(area, material):
+    return [column for column, blocks in area["mixed"].items() if blocks[0] == f"secondmod:{material}_block"]
+
+
+def shape(block):
+    """How a block fills its space, whatever it is made of."""
+    return AIR if block == AIR else block.partition("[")[2] or "full"
+
+
+def sixteenths(form):
+    if form in (AIR, "full"):
+        return 0 if form == AIR else 16
+    return int(form.partition("layers=")[2].partition(",")[0].rstrip("]"))
+
+
+def edges(natural, one, other, columns):
+    """What two smoothed versions of the same ground did underground in these columns, on chunk edges only."""
+    counts = Counter()
+    for column in columns:
+        if not on_edge(*column):
+            continue
+        top, thick = surface(natural[column])
+        for height, before in enumerate(natural[column][:top if thick else None]):
+            was = "full" if before == OBSIDIAN else AIR
+            forms = shape(one[column][height]), shape(other[column][height])
+            for name, form in zip(("one", "other"), forms, strict=True):
+                counts[f"{name} blocks"] += form != was
+                counts[f"{name} layers"] += abs(sixteenths(form) - sixteenths(was))
+            counts["different"] += forms[0] != forms[1]
+    return counts
+
+
+def inside_differences(natural, one, other):
+    """(blocks that differ, blocks that one changed) underground, away from chunk edges."""
+    differ = changed = 0
+    for column in natural:
+        if on_edge(*column):
+            continue
+        top, thick = surface(natural[column])
+        for height, before in enumerate(natural[column][:top if thick else None]):
+            form = shape(one[column][height])
+            changed += form != ("full" if before == OBSIDIAN else AIR)
+            differ += form != shape(other[column][height])
+    return differ, changed
+
+
+def share(part, whole):
+    return part / whole if whole else 0.0
+
+
+def describe(what, counts):
+    print(f"  {what}: {counts['one blocks']} and {counts['other blocks']} blocks changed"
+          f" ({100 * share(counts['other blocks'], counts['one blocks']) - 100:+.1f}%),"
+          f" {counts['one layers']} and {counts['other layers']} layers moved"
+          f" ({100 * share(counts['other layers'], counts['one layers']) - 100:+.1f}%),"
+          f" {counts['different']} blocks differ ({100 * share(counts['different'], counts['one blocks']):.1f}%)", flush=True)
+
+
+def edge_problems(what, counts, most_different):
+    """What is wrong with counts of edges(), where up to most_different of stone's blocks differ in stone too."""
+    problems = []
+    for unit in ("blocks", "layers"):
+        stone, got = counts[f"one {unit}"], counts[f"other {unit}"]
+        if not stone or abs(got - stone) > EDGE_TOLERANCE * stone:
+            problems.append(f"{what}: {got} {unit} changed underground on chunk edges, stone {stone}")
+    if counts["different"] > most_different * counts["one blocks"]:
+        problems.append(f"{what}: {counts['different']} blocks differ from stone underground on chunk edges, which is"
+                        f" more than stone differs from itself ({100 * most_different:.1f}% of {counts['one blocks']})")
+    return problems
+
+
 def compare(area, smoothed):
     """(problems, counts) of one area, where the materials in smoothed should have been smoothed."""
     problems, counts = [], Counter()
@@ -184,9 +275,7 @@ def compare(area, smoothed):
             problem("unexpected ground", x, z, 0, mixed[0], "ash, slag or dust over natural ground")
             continue
         counts[f"{material} columns"] += 1
-        top = max(height for height, block in enumerate(natural) if block == OBSIDIAN)
-        # With so thin a roof, a cave right under it can decide what happens on top.
-        thick = natural[top - 2:top + 1] == (OBSIDIAN,) * 3
+        top, thick = surface(natural)
         for height, before in enumerate(natural):
             was = STONE if before == OBSIDIAN else AIR
             like_stone, got = stone[height], mixed[height]
@@ -203,12 +292,11 @@ def compare(area, smoothed):
                 if "layers=" in got:
                     counts[f"{material} layers"] += int(got.partition("layers=")[2].partition(",")[0].rstrip("]"))
             if height < top or not thick:
-                where = "chunk edge" if {x & 15, z & 15} & {0, 15} else "inside chunk"
-                counts[f"{material} underground changes, {where}"] += changed
-                counts[f"{material} underground changed too, {where}"] += got != expected(was, material)
-                counts[f"{material} underground differences, {where}"] += got != wanted
                 if got.partition("[")[0] not in (AIR, f"secondmod:{material}_block", f"secondmod:layered_{material}"):
                     problem(f"{material} has another block underground", x, z, height, got, wanted)
+                if not on_edge(x, z):
+                    counts[f"{material} underground changes"] += changed
+                    counts[f"{material} underground differences"] += got != wanted
             elif got != wanted:
                 problem(f"{material} surface differs from stone", x, z, height, got, wanted)
 
@@ -217,15 +305,10 @@ def compare(area, smoothed):
             for place, least in LEAST.items():
                 if counts[f"{material} {place}"] < least:
                     problems.append(f"only {counts[f'{material} {place}']} smoothed blocks of {material}: {place}")
-            stone_changed, changed_too, differ = (
-                {where: counts[f"{material} underground {what}, {where}"] for where in ("inside chunk", "chunk edge")}
-                for what in ("changes", "changed too", "differences"))
-            if differ["inside chunk"] > UNDERGROUND_TOLERANCE * stone_changed["inside chunk"]:
-                problems.append(f"{material} differs from stone underground in {differ['inside chunk']}"
-                                f" blocks, where stone changed in {stone_changed['inside chunk']}")
-            if changed_too["chunk edge"] < EDGE_SHARE * stone_changed["chunk edge"]:
-                problems.append(f"{material} was hardly smoothed underground at chunk edges: {changed_too['chunk edge']}"
-                                f" blocks, where stone changed in {stone_changed['chunk edge']}")
+            if counts[f"{material} underground differences"] > UNDERGROUND_TOLERANCE * counts[f"{material} underground changes"]:
+                problems.append(f"{material} differs from stone underground, inside chunks, in"
+                                f" {counts[f'{material} underground differences']} blocks, where stone changed in"
+                                f" {counts[f'{material} underground changes']}")
         elif counts[f"{material} stone would have changed"] < LEAST["surface"]:
             problems.append(f"too little {material} where smoothing would have done something")
     return problems, counts
@@ -242,6 +325,32 @@ def changes(before, after):
 class World:
     def __init__(self, root):
         self.folder = Path(root) / "world"
+
+    def load_backwards(self, server, chunk_x, chunk_z):
+        """Loads what load() does chunk by chunk, starting at the other end, in the same order in each dimension."""
+        chunks = itertools.product(range(chunk_x + COMPARED, chunk_x - 2, -1), range(chunk_z + COMPARED, chunk_z - 2, -1))
+        for x, z in chunks:
+            for dimension, _ in DIMENSIONS.values():
+                server.run(f"execute in {dimension} run forceload add {16 * x} {16 * z}", r"[Mm]arked chunk", 60)
+            for dimension, _ in DIMENSIONS.values():
+                deadline = time.monotonic() + 60
+                while not server.test(f"in {dimension} if loaded {16 * x} {MIN_Y} {16 * z}"):
+                    if time.monotonic() > deadline:
+                        raise RuntimeError(f"Chunk {x} {z} of {dimension} was not loaded")
+                    time.sleep(0.1)
+
+    def settle_control(self, server, chunk_x, chunk_z, seconds=420):
+        """The area once it has stopped changing. check_edges() says what is wrong with it."""
+        started, before, same = time.monotonic(), None, 0
+        while same < 3:
+            if time.monotonic() - started > seconds:
+                raise RuntimeError(f"The control world was not finished within {seconds} seconds")
+            time.sleep(8)
+            area = self.read(server, chunk_x, chunk_z)
+            smoothed = area is not None and any(LAYERED_STONE in block for blocks in area["stone"].values() for block in blocks)
+            same = same + 1 if smoothed and area == before else 0
+            before = area
+        return before
 
     def load(self, server, chunk_x, chunk_z):
         """Loads the area, with one chunk more on each side, in all three dimensions, and keeps it loaded."""
@@ -286,6 +395,35 @@ def expect_unchanged(what, before, after):
     print(f"Verified: no block changed: {what}", flush=True)
 
 
+def check_edges(control, first, areas):
+    """Compares chunk edges underground: stone with stone in other worlds of the same seed, then ash and slag."""
+    natural, problems, most_different = first["natural"], [], 0.0
+    worlds = {"the compared world": first["stone"], **{f"chunks loaded {name}": area["stone"] for name, area in control.items()}}
+    if any(area["natural"] != natural for area in control.values()):
+        raise RuntimeError("The control worlds don't have the same ground")
+    for (name, one), (other_name, other) in itertools.combinations(worlds.items(), 2):
+        print(f"Stone against stone, on chunk edges underground: {name}, {other_name}", flush=True)
+        for what, columns in [("all", list(natural)), *((f"where {name} is", columns_of(first, name)) for name in MATERIALS)]:
+            counts = edges(natural, one, other, columns)
+            describe(what, counts)
+            most_different = max(most_different, share(counts["different"], counts["one blocks"]))
+        differ, changed = inside_differences(natural, one, other)
+        print(f"  inside chunks: {differ} of {changed} blocks differ", flush=True)
+        if differ > UNDERGROUND_TOLERANCE * changed:
+            problems.append(f"stone differs inside chunks between {name} and {other_name}: {differ} of {changed} blocks")
+    if not most_different:
+        print("Stone came out the same in every order, so any difference below is a fault", flush=True)
+    areas = {**{f"control world, chunks loaded {name}": (area, ("ash",)) for name, area in control.items()}, **areas}
+    for what, (area, materials) in areas.items():
+        print(f"Against stone in the same world, on chunk edges underground: {what}", flush=True)
+        for material in materials:
+            counts = edges(area["natural"], area["stone"], area["mixed"], columns_of(area, material))
+            describe(material, counts)
+            problems += edge_problems(f"{what}, {material}", counts, most_different)
+    if problems:
+        raise RuntimeError("Underground on chunk edges:\n" + "\n".join(problems))
+
+
 def add_slag_pack(world):
     for name, content in SLAG_PACK.items():
         path = world.folder / "datapacks" / "slag" / name
@@ -310,6 +448,14 @@ def main():
         neoforge.set_mods(root, args.mod, args.layered_blocks, args.second_mod)
         world = World(root)
 
+        control = {}
+        for name, load in (("in the same way", world.load), ("backwards", world.load_backwards)):
+            with neoforge.Server(root) as server:
+                load(server, *spawn)
+                control[name] = world.settle_control(server, *spawn)
+            print(f"The control world with its chunks loaded {name} is finished", flush=True)
+            shutil.rmtree(world.folder)  # the next server starts a new world with the same seed
+
         with neoforge.Server(root) as server:
             world.load(server, *spawn)
             first = world.settle(server, "new world: ash is smoothed like stone, slag and dust are not", *spawn, {"ash"})
@@ -332,9 +478,13 @@ def main():
 
         with neoforge.Server(root) as server:
             world.load(server, *restarted)
-            world.settle(server, "after a restart: new ground is smoothed the same way", *restarted, {"ash", "slag"})
+            third = world.settle(server, "after a restart: new ground is smoothed the same way", *restarted, {"ash", "slag"})
             expect_unchanged("ground around spawn, after a restart", first, world.read(server, *spawn))
             expect_unchanged("ground made after the reload, after a restart", second, world.read(server, *reloaded))
+
+    check_edges(control, first, {"new world": (first, ("ash",)), "after /reload": (second, ("ash", "slag")),
+                                 "after a restart": (third, ("ash", "slag"))})
+    print("Verified: underground on chunk edges, the second mod's ground is smoothed as much as stone", flush=True)
 
 
 if __name__ == "__main__":

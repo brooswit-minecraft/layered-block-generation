@@ -1,3 +1,5 @@
+import contextlib
+import io
 import struct
 import tempfile
 import unittest
@@ -153,15 +155,7 @@ class TestComparing(unittest.TestCase):
             self.assertEqual(any("differs from stone underground" in problem
                                  for problem in check.compare(area, {"ash"})[0]), fails)
 
-    def test_chunk_edges_must_still_be_smoothed_and_of_the_right_ground(self):
-        area = ground()
-        for x in range(10):
-            for z in range(12):
-                if x == 0 or z == 0:
-                    for height, block in ((9, "secondmod:ash_block"), (14, AIR)):
-                        area["mixed"][x, z] = put(area["mixed"][x, z], height, block)
-        self.assertEqual([problem for problem in check.compare(area, {"ash"})[0] if "hardly" not in problem], [])
-        self.assertTrue(check.compare(area, {"ash"})[0])
+    def test_stone_in_ash_ground_fails_on_chunk_edges_too(self):
         self.assertIn("another block underground", self.wrong(0, 9, layered(12, "floor"))[0])
 
     def test_ground_that_smoothing_never_reached_fails(self):
@@ -178,6 +172,69 @@ class TestComparing(unittest.TestCase):
         other["mixed"][0, 0] = put(other["mixed"][0, 0], 3, AIR)
         other["stone"][5, 5] = put(other["stone"][5, 5], 3, AIR)
         self.assertEqual(check.changes(area, other), 2)
+
+
+class TestChunkEdges(unittest.TestCase):
+    COLUMNS = 10 + 12 - 1  # of ash on a chunk's edge: x = 0 or z = 0
+
+    def edges(self, change=lambda x, z, blocks: blocks):
+        area = ground()
+        ash = check.columns_of(area, "ash")
+        area["mixed"].update({column: change(*column, area["mixed"][column]) for column in ash})
+        return check.edges(area["natural"], area["stone"], area["mixed"], ash)
+
+    def problems(self, change, most_different=0.9):
+        return check.edge_problems("ash", self.edges(change), most_different)
+
+    def test_counts_only_edges_and_only_underground(self):
+        self.assertEqual(self.edges(), {
+            "one blocks": 2 * self.COLUMNS, "other blocks": 2 * self.COLUMNS, "different": 0,
+            "one layers": (16 - 12 + 3) * self.COLUMNS, "other layers": (16 - 12 + 3) * self.COLUMNS})
+        inside = self.edges(lambda x, z, blocks: put(blocks, 9, AIR) if x and z else put(blocks, 30, AIR))
+        self.assertEqual(inside["different"], 0)
+
+    def test_the_same_and_slightly_moved_layers_pass(self):
+        self.assertEqual(self.problems(lambda x, z, blocks: blocks, 0.0), [])
+        moved = [11, 13]  # as much up as down
+        self.assertEqual(self.problems(lambda x, z, blocks: put(
+            blocks, 9, f"secondmod:layered_ash[anchor=floor,layers={moved[(x + z) % 2]}]")), [])
+
+    def test_too_little_and_too_much_smoothing_fail(self):
+        little = self.problems(lambda x, z, blocks: put(blocks, 9, "secondmod:ash_block"))
+        self.assertEqual(len(little), 2)
+        much = self.problems(lambda x, z, blocks: put(blocks, 12, "secondmod:layered_ash[anchor=floor,layers=2]"))
+        self.assertEqual(len(much), 2)
+        deep = self.problems(lambda x, z, blocks: put(blocks, 9, "secondmod:layered_ash[anchor=floor,layers=6]"))
+        self.assertEqual(len(deep), 1)  # as many blocks, but far more of each
+
+    def test_more_differences_than_stone_shows_itself_fail(self):
+        def change(x, z, blocks):
+            return put(blocks, 9, f"secondmod:layered_ash[anchor=floor,layers={11 if (x + z) % 2 else 13}]")
+        self.assertIn("more than stone differs from itself (0.0%", self.problems(change, 0.0)[0])
+        self.assertIn("more than stone differs from itself", self.problems(change, 0.4)[0])
+        self.assertEqual(self.problems(change, 0.5), [])
+
+    def test_whole_check_on_right_and_wrong_ground(self):
+        def run(control, change=None):
+            area = ground()
+            if change:
+                area["mixed"][0, 0] = put(area["mixed"][0, 0], 9, change)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                check.check_edges({"in the same way": control, "backwards": control}, area, {"new world": (area, ("ash",))})
+            return out.getvalue()
+        self.assertIn("Stone came out the same in every order", run(ground()))
+        with self.assertRaisesRegex(RuntimeError, "more than stone differs from itself"):
+            run(ground(), "secondmod:layered_ash[anchor=floor,layers=11]")
+        control = ground()
+        control["stone"] = {(x, z): put(blocks, 9, layered(11, "floor")) if x == 0 else blocks
+                            for (x, z), blocks in control["stone"].items()}
+        self.assertNotIn("same in every order", run(control, "secondmod:layered_ash[anchor=floor,layers=11]"))
+        control["stone"] = {column: put(blocks, 9, layered(11, "floor")) for column, blocks in control["stone"].items()}
+        with self.assertRaisesRegex(RuntimeError, "stone differs inside chunks"):
+            run(control)
+        control["natural"][3, 3] = put(control["natural"][3, 3], 0, AIR)
+        with self.assertRaisesRegex(RuntimeError, "same ground"):
+            run(control)
 
 
 class TestSecondModData(unittest.TestCase):
