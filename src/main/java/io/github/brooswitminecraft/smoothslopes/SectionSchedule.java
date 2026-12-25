@@ -19,6 +19,7 @@ final class SectionSchedule {
     private record Retry(Section section, long tick) {}
     private final Map<Section, Entry> active = new HashMap<>();
     private final Map<Section, Long> orders = new HashMap<>();
+    private final java.util.Set<Section> backgroundSurfaces = new java.util.HashSet<>();
     private final java.util.Set<Section> waiting = new java.util.HashSet<>();
     private final PriorityQueue<Retry> retries = new PriorityQueue<>(
             java.util.Comparator.comparingLong(Retry::tick));
@@ -48,7 +49,8 @@ final class SectionSchedule {
     }
 
     private void insert(Section section, long order, boolean retry) {
-        long distance = players.stream().mapToLong(section::distanceSquared).min().orElse(0);
+        long distance = players.stream().mapToLong(section::distanceSquared).min()
+                .orElse(backgroundSurfaces.contains(section) ? 0 : 1);
         Entry entry = new Entry(section, order, distance, retry);
         active.put(section, entry);
         (retry ? readyRetries : heap).add(entry);
@@ -59,8 +61,22 @@ final class SectionSchedule {
             insert(section, orders.computeIfAbsent(section, ignored -> sequence++), false);
     }
 
+    /** Initial hint from the new chunk's own heightmap; never changes player-present priority. */
+    void addNew(Section section, boolean likelySurface) {
+        if (likelySurface) backgroundSurfaces.add(section);
+        add(section);
+    }
+
+    boolean isBackgroundSurface(Section section) { return backgroundSurfaces.contains(section); }
+
+    /** Surface lane completed, so its section's cave work may wait behind other surface lanes. */
+    void surfaceComplete(Section section) { backgroundSurfaces.remove(section); }
+
     /** This section completed or was parked until its entire chunk reloads. */
-    void finish(Section section) { orders.remove(section); }
+    void finish(Section section) {
+        orders.remove(section);
+        backgroundSurfaces.remove(section);
+    }
 
     /** A dependency-blocked near section stays pending without monopolizing ready work. */
     void retryAt(Section section, long tick) {

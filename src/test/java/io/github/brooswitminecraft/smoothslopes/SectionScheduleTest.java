@@ -41,6 +41,23 @@ class SectionScheduleTest {
         assertTrue(work.isEmpty());
     }
 
+    @Test void backgroundFinishesSurfaceLanesFirstButPlayerDistanceAlwaysWins() {
+        SectionSchedule work = new SectionSchedule();
+        var deep = section(0,-3,0);
+        var surface = section(5,4,5);
+        var otherSurface = section(6,4,5);
+        work.addNew(deep,false);
+        work.addNew(surface,true);
+        work.addNew(otherSurface,true);
+        assertEquals(surface, work.poll(), "background starts a surface lane before deep work");
+        work.surfaceComplete(surface);
+        work.add(surface);
+        assertEquals(otherSurface, work.poll(), "another surface lane beats the first lane's caves");
+        work.add(otherSurface);
+        work.prioritize(List.of(deep));
+        assertEquals(deep, work.poll(), "a player's nearby cave always beats distant surface lanes");
+    }
+
     @Test void unfinishedEqualPrioritySectionCompletesBeforeOtherBackgroundWork() {
         SectionSchedule work = new SectionSchedule();
         var first = section(12,2,6);

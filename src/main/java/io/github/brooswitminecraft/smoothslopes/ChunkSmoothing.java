@@ -364,10 +364,10 @@ public final class ChunkSmoothing {
         WRITE_BUDGET_THIS_TICK.forget(level);
     }
 
-    enum SectionResult { DONE, PROGRESS, BLOCKED }
+    enum SectionResult { DONE, PROGRESS, BLOCKED, SURFACE_FINISHED }
 
     /** Smooth one natural 16x16x16 source section; its progress survives ticks and chunk reloads. */
-    static SectionResult smoothSection(ServerLevel level, SectionSchedule.Section section) {
+    static SectionResult smoothSection(ServerLevel level, SectionSchedule.Section section, boolean surfaceOnly) {
         if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) return SectionResult.DONE;
         ChunkPos pos = new ChunkPos(section.x(), section.z());
         Map<ChunkPos, ChunkPlan> levelProgress = CHUNK_PROGRESS.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
@@ -384,7 +384,11 @@ public final class ChunkSmoothing {
             ChunkPlan shared = plan;
             ChunkProgress progress = plan.sections.computeIfAbsent(section.y(),
                     y -> new ChunkProgress(shared.natural, shared.structures, y * 16, y * 16 + 15, shared));
-            boolean advanced = continueChunk(level, pos, progress);
+            boolean advanced = continueChunk(level, pos, progress, surfaceOnly);
+            // In an empty server, make natural ground available across the generated area before
+            // spending the background budget on that same section's cave halo. With a player,
+            // continue and finish the entire nearby section normally.
+            if (surfaceOnly && progress.surfaceDone() && !progress.done()) return SectionResult.SURFACE_FINISHED;
             if (!progress.done()) return advanced ? SectionResult.PROGRESS : SectionResult.BLOCKED;
             plan.sections.remove(section.y());
         }
@@ -502,7 +506,7 @@ public final class ChunkSmoothing {
      * currently available, this whole call defers (no steps, no reads, no writes) rather than
      * falling through to a direct level read of a possibly-not-ready chunk.
      */
-    private static boolean continueChunk(ServerLevel level, ChunkPos pos, ChunkProgress progress) {
+    private static boolean continueChunk(ServerLevel level, ChunkPos pos, ChunkProgress progress, boolean surfaceOnly) {
         ChunkAccess ownChunk = loadedChunkOrNull(level, pos.x, pos.z);
         if (ownChunk == null) {
             return false; // not currently FULL -- defer this chunk's whole resumption to a later tick, untouched
@@ -511,7 +515,7 @@ public final class ChunkSmoothing {
         LevelChunk chunk = (LevelChunk) ownChunk;
         TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
         int step = 0;
-        for (; step < CHUNK_STEP_BUDGET && !progress.done(); step++) {
+        for (; step < CHUNK_STEP_BUDGET && !progress.done() && (!surfaceOnly || !progress.surfaceDone()); step++) {
             if (!progress.surfaceDone()) {
                 if (!stepSurfaceColumn(level, chunk, pos, progress, tickBudget)) {
                     break; // this column's own whole write cost doesn't fit what remains this tick; resume later, column untouched

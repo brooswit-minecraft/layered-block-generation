@@ -13,6 +13,7 @@ import java.util.function.Predicate;
 
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
@@ -33,7 +34,7 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
  * one level tick: the chunk's 16-cube sections are queued on load, and drained on that level's
  * {@link LevelTickEvent.Post}. Each tick ranks pending sections by nearest current player in all
  * three dimensions; an unfinished section retains its spatial priority instead of going behind
- * a faraway newly generated chunk. No live player means generation-order background work.
+ * a faraway newly generated chunk. With no player, complete likely-surface lanes before the rest of background work.
  *
  * <p>MINECRAFT-619 live findings against the real queue/tick/chunk lifecycle, not just a single
  * boot:
@@ -82,16 +83,26 @@ public final class SmoothSlopesListener {
         }
         ChunkPos pos = event.getChunk().getPos();
         SectionSchedule queue = PENDING.computeIfAbsent(serverLevel, l -> new SectionSchedule());
+        Map<ChunkPos, Set<SectionSchedule.Section>> waiting = DEFERRED.get(serverLevel);
+        Set<SectionSchedule.Section> returning = waiting == null ? null : waiting.remove(pos);
+        if (!event.isNewChunk() && returning == null) return;
+
+        // Only the event's own chunk is read; never ask the level for a neighbour or wait on FULL.
+        // OCEAN_FLOOR is the ordinary post-generation heightmap. A foliage/log canopy may be
+        // above natural ground, so also hint the immediately lower 16-block section.
+        Set<Integer> surfaceHints = new java.util.HashSet<>();
+        for (int dx = 0; dx < 16; dx++) for (int dz = 0; dz < 16; dz++) {
+            int y = event.getChunk().getHeight(Heightmap.Types.OCEAN_FLOOR, dx, dz) >> 4;
+            surfaceHints.add(y);
+            surfaceHints.add(y - 1);
+        }
         if (event.isNewChunk()) {
-            for (int y = serverLevel.getMinSection(); y < serverLevel.getMaxSection(); y++) {
-                queue.add(new SectionSchedule.Section(pos.x, y, pos.z));
+            for (int y = serverLevel.getMaxSection() - 1; y >= serverLevel.getMinSection(); y--) {
+                queue.addNew(new SectionSchedule.Section(pos.x, y, pos.z), surfaceHints.contains(y));
             }
         }
-        Map<ChunkPos, Set<SectionSchedule.Section>> waiting = DEFERRED.get(serverLevel);
-        if (waiting != null) {
-            Set<SectionSchedule.Section> sections = waiting.remove(pos);
-            if (sections != null) sections.forEach(queue::add);
-        }
+        if (returning != null)
+            returning.forEach(section -> queue.addNew(section, surfaceHints.contains(section.y())));
     }
 
     public static void onLevelTick(LevelTickEvent.Post event) {
@@ -101,6 +112,7 @@ public final class SmoothSlopesListener {
         TickWriteBudget budget = ChunkSmoothing.beginTick(serverLevel);
         long tick = serverLevel.getGameTime();
         queue.advance(tick);
+        boolean background = serverLevel.players().isEmpty();
         queue.prioritize(serverLevel.players().stream()
                 .map(player -> new SectionSchedule.Section(player.blockPosition().getX() >> 4,
                         player.blockPosition().getY() >> 4, player.blockPosition().getZ() >> 4)).toList());
@@ -118,10 +130,14 @@ public final class SmoothSlopesListener {
                 continue;
             }
             processed++;
-            ChunkSmoothing.SectionResult result = ChunkSmoothing.smoothSection(serverLevel, section);
+            ChunkSmoothing.SectionResult result = ChunkSmoothing.smoothSection(serverLevel, section,
+                    background && queue.isBackgroundSurface(section));
             boolean budgetLeft = budget.canAfford(1) && budget.timeRemains(System.nanoTime());
             if (result == ChunkSmoothing.SectionResult.DONE) {
                 queue.finish(section);
+            } else if (result == ChunkSmoothing.SectionResult.SURFACE_FINISHED) {
+                queue.surfaceComplete(section);
+                later.add(section);
             } else if (result == ChunkSmoothing.SectionResult.BLOCKED && budgetLeft) {
                 queue.retryAt(section, tick + 4);
             } else if (result != ChunkSmoothing.SectionResult.DONE) {
