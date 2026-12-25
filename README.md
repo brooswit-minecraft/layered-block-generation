@@ -17,10 +17,12 @@ extended underground and to every dimension (MINECRAFT-619):
 `ChunkSmoothing` (the actual smoothing decisions and block writes),
 `SmoothSlopesListener` (the runtime chunk-load hook that drives it, see
 below), `CaveTransitionMath` (cave-floor/overhang-ceiling math),
+`GentleSlope` (the surface's long even slopes, see "Long gentle slopes"),
+`NaturalHeights` (the land as it was generated, saved with each chunk),
 `SmoothColumnRules`/`SurfaceSmoother` (the pure column/height decisions),
 `StructureBounds`/`StructureProtection` (structure-footprint protection), and
 `SmoothMaterials` (a worldgen-only base-block -> layered-block lookup). It
-replaces 1-block steps on newly generated surfaces and underground cave
+replaces 1-block steps on newly generated surfaces, and on underground cave
 floors/ceilings, in every dimension, with
 [Layered Blocks](https://github.com/brooswit-minecraft/layered-blocks)
 blocks, so slopes read as fractional ramps instead of staircases. **Only
@@ -50,9 +52,37 @@ surface lanes across newly generated chunks before spending the rest of the
 budget on caves. Each section scans only its own cave heights plus a small
 neighbor halo, rather than waiting for a full-height column/chunk scan.
 Existing per-tick write/time budgets and non-loading border safety still
-apply. Unfinished work resumes on subsequent ticks or when an unloaded chunk
-returns during that server session. Existing saved chunks are not retroactively
-smoothed.
+apply. Unfinished work resumes on subsequent ticks, when an unloaded chunk
+returns, and after a restart: a chunk saves its natural heights and which of its
+surfaces are still waiting. Chunks from before this version, and chunks that are
+finished, are never smoothed again.
+
+## Long gentle slopes
+
+A gentle hill is a row of wide flat steps, each one block high. Averaging a
+column with its direct neighbours only rounds the edge of every step and leaves
+the rest flat. `GentleSlope` instead looks up to 8 blocks both ways for the next
+step up and the next step down and puts the column on the straight line between
+them, so a 1:5 or 1:10 hill becomes one even slope of sixteenths.
+
+- **Kept as it was:** cliffs and steep ground (a step of two blocks or more next
+  to a column) use the old 3x3 rounding, flat land stays flat, and caves use
+  their own unchanged rules. Structures, water, and ground somebody has built on
+  or dug in keep the guards they had.
+- **Chunk edges:** heights come from the land as it was generated, which every
+  chunk saves the first time it loads, never from ground this mod already
+  changed. So the result doesn't depend on the order chunks load in, or on a
+  restart. A chunk waits for its eight neighbours and never loads one itself.
+- **Beside chunks from an older version:** their natural heights were never
+  saved, so they are measured once from the blocks that are there and those
+  blocks aren't changed. The first new chunk beside old land can show a slightly
+  different slope there.
+- **Short grass:** a tuft of vanilla short grass stops a column from changing,
+  which leaves a bump in the middle of a slope. On newly generated land it is
+  removed where the ground under it moves by a quarter block or more. `clearShortGrass = false` in
+  `smoothslopes-server.toml` keeps every tuft. No other plant is touched.
+- **Cost:** the limit per tick (16 block writes, 2 ms) is the same. More columns
+  change than before, so new land takes more ticks to finish.
 
 ## Compatibility note
 
@@ -114,7 +144,9 @@ reference in the first place; nothing to migrate for that removal.
 
 Headless (no game bootstrap): `SmoothColumnRulesTest`/`SurfaceSmootherTest`/
 `StructureBoundsTest`/`StructureProtectionTest` cover the pure worldgen
-decisions ported unchanged from Dynamic Terrain. `MigrationPolicyTest`/
+decisions ported unchanged from Dynamic Terrain. `GentleSlopeTest`/
+`NaturalHeightsTest` cover the slope's shape, its cliffs and flats, equal
+chunk edges and the saved heights. `MigrationPolicyTest`/
 `LegacyConfigMigrationTest` cover the global config-migration decision and
 its file-reading glue, including a missing, key-less, or unreadable legacy
 file. `PerWorldConfigMigrationTest` covers the per-world override
@@ -138,6 +170,14 @@ are confirmed to have actually run and passed):
   smooths into its own layers in the surface pass, while mossy cobblestone in
   a structure footprint, on a cave floor or ceiling, or in a chunk that
   already existed is left alone, as is ground under a plant or water.
+- `GentleSlopeGameTests`: generated 1:5 and 1:10 hills have no step over a
+  quarter and an eighth of a block in their real collision shapes and a cliff
+  stays a cliff; short grass goes only where the ground moves; grass and thin
+  snow are raised together with their ground or not at all, and what a player
+  does to a column before or after stays; a restart resumes unfinished surfaces
+  only, and a stop at any point ends like a run nobody stopped; and two chunks
+  meet the same way whichever comes first, with an unloaded neighbour waited for
+  and never loaded.
 
 Exact-release FreeTerraForged acceptance (`ci.yml`'s `freeterraforged-acceptance`
 job, `tools/freeterraforged-acceptance/ftf_acceptance.py`): FreeTerraForged

@@ -127,6 +127,13 @@ public final class ChunkSmoothing {
     private static final int CHUNK_COLUMNS = 16 * 16; // 256
 
     /**
+     * How far, in blocks, a column has to move before a tuft of short grass on it makes way.
+     * Everything else that grows keeps its ground as it is, but short grass covers so much gentle
+     * land that leaving every tuft on its old step would leave the hill bumpy.
+     */
+    private static final double SHORT_GRASS_MAKES_WAY = 4.0 / 16.0;
+
+    /**
      * How many steps of this chunk's work -- one surface column written ({@link #stepSurfaceColumn}),
      * one cave-scan step ({@link #stepHaloColumn}), or one interior transition smoothed
      * ({@link #stepInteriorColumn}) -- {@link #smoothSection} does per call. Each unit is one block write,
@@ -205,21 +212,39 @@ public final class ChunkSmoothing {
     private static final Map<ServerLevel, Map<ChunkPos, ChunkPlan>> CHUNK_PROGRESS = new ConcurrentHashMap<>();
 
     /** Shared natural surface/structure snapshot; section cursors and cave halos are allocated lazily. */
-    private static final class ChunkPlan {
+    static final class ChunkPlan {
         final int[][] natural;
         final List<StructureBounds> structures;
         final int highestSurface;
         final Map<Integer, ChunkProgress> sections = new java.util.HashMap<>();
         final Map<Long, Boolean> originalSolidity = new java.util.HashMap<>();
+        /** The 3x3 chunks' natural heights, filled in as each one is first seen; see {@link #surfaceTargets}. */
+        final NaturalHeights[] around = new NaturalHeights[9];
+        /** Sections holding natural surface that has not been smoothed yet. */
+        final java.util.Set<Integer> surfaceSections = new java.util.HashSet<>();
+        /** Loaded from a save with only its surface left to do; its sections were queued for that alone. */
+        final boolean resumed;
+        double[] targets;
         int finished;
 
-        ChunkPlan(ChunkProgress initial) {
+        ChunkPlan(ChunkProgress initial, boolean resumed) {
+            this.resumed = resumed;
             natural = initial.natural;
             structures = initial.structures;
             highestSurface = java.util.Arrays.stream(natural).flatMapToInt(java.util.Arrays::stream)
                     .max().orElse(Integer.MIN_VALUE);
+            for (int dx = 1; dx <= 16; dx++) for (int dz = 1; dz <= 16; dz++) {
+                surfaceSections.add(natural[dx][dz] - 1 >> 4);
+            }
         }
     }
+
+    /**
+     * Chunks this server run saw being generated and has not finished: their whole column of
+     * sections is queued or parked. Any other chunk with a pending record was left unfinished by
+     * an earlier run.
+     */
+    private static final Map<ServerLevel, java.util.Set<ChunkPos>> GENERATED_THIS_RUN = new ConcurrentHashMap<>();
 
     /**
      * A section's smoothing state between budgeted {@link #smoothSection} calls: the structure bounds
@@ -246,37 +271,17 @@ public final class ChunkSmoothing {
         // forcing fallback (see borderNeighboursReady) defers (ColumnSweep.StepOutcome.DEFER) and
         // the sweep moves on to a different column instead, so one blocked border column never
         // stalls every other column behind it (MINECRAFT-630 review, comment 58414/58415).
-        //
-        // MINECRAFT-630 review (comment 58484): a RISE_WITH_GRASS_CONVERSION/RISE_WITH_SNOW_CONVERSION
-        // column needs TWO writes, and the second one can be a border write too -- most columns are
-        // one step, but one of these becomes two the moment stepSurfaceColumn discovers it (see
-        // surfaceStepCount, read lazily AFTER each step so this can grow from 1 to 2 mid-column).
-        //
-        // MINECRAFT-630 review (comment 58497/58498): the deferred second write must apply the
-        // SAME conversion step 0 actually decided on, not whatever step 1 re-derives from the
-        // block state AT RESUME TIME -- a deferral can span ticks, and this chunk's own top block
-        // is not touched again by anything else in the meantime, but re-deriving "is it snow right
-        // now" and defaulting to dirt otherwise silently reinterprets a still-pending SNOW
-        // conversion as a grass one the moment anything (even this same pass, mid-resume) makes it
-        // momentarily read as not-snow. surfaceSecondWriteIsSnow remembers step 0's own real
-        // decision; step 1 reads it back rather than re-deciding.
-        //
-        // MINECRAFT-630 review (comment 58503/58504): remembering WHICH conversion isn't enough on
-        // its own -- step 1 must also confirm top's own source state is STILL what step 0 actually
-        // observed before applying that conversion to it. A deferral spanning ticks leaves a real
-        // window for a player or another mod to replace top with something else entirely; blindly
-        // applying the remembered conversion anyway would silently overwrite that replacement.
-        // surfaceExpectedTopState remembers the exact state step 0 saw; step 1 cancels (writes
-        // nothing, advances as done) instead of converting if it no longer matches.
-        final ColumnSweep surfaceWork = new ColumnSweep(CHUNK_COLUMNS, this::surfaceStepCount);
-        final boolean[] surfaceNeedsSecondWrite = new boolean[CHUNK_COLUMNS];
-        final boolean[] surfaceSecondWriteIsSnow = new boolean[CHUNK_COLUMNS];
-        final BlockState[] surfaceExpectedTopState = new BlockState[CHUNK_COLUMNS];
-        // Keep the intended state, not a readback that could already be another mod's replacement.
-        final BlockState[] expectedGrassCover = new BlockState[CHUNK_COLUMNS];
+        // One step per column: a column that needs two writes makes both in it, see stepSurfaceColumn.
+        final ColumnSweep surfaceWork = new ColumnSweep(CHUNK_COLUMNS, col -> 1);
 
-        private int surfaceStepCount(int col) {
-            return surfaceNeedsSecondWrite[col] ? 2 : 1;
+        // Only without a plan (CoinstalledGameTests), where no neighbouring chunk is known.
+        private double[] loneTargets;
+
+        /** The wanted height of the chunk's own column (dx, dz). */
+        double target(int dx, int dz) {
+            if (plan != null) return plan.targets[dx * 16 + dz];
+            if (loneTargets == null) loneTargets = GentleSlope.targets(GentleSlope.padded(natural));
+            return loneTargets[dx * 16 + dz];
         }
 
         // Halo-scan cursor (phase A): haloColumn in [0, HALO_COLUMNS]; haloColumn == HALO_COLUMNS means phase A is done.
@@ -361,21 +366,138 @@ public final class ChunkSmoothing {
     /** Clears a level's in-progress smoothing work, e.g. on level unload. */
     static void forgetLevel(ServerLevel level) {
         CHUNK_PROGRESS.remove(level);
+        GENERATED_THIS_RUN.remove(level);
         WRITE_BUDGET_THIS_TICK.forget(level);
+    }
+
+    /**
+     * Measures and saves a newly generated chunk's natural surface, before anything changes it.
+     * Reads only {@code chunk} itself, so it is safe while that chunk is still being loaded.
+     */
+    static void rememberNaturalHeights(ServerLevel level, ChunkAccess chunk) {
+        SmoothSlopesAttachments.save(chunk, measure(level, chunk, true));
+        GENERATED_THIS_RUN.computeIfAbsent(level, l -> ConcurrentHashMap.newKeySet()).add(chunk.getPos());
+    }
+
+    /**
+     * The sections of a chunk from an earlier run whose surface was still waiting to be smoothed
+     * when it was saved; empty for every other chunk. A chunk without saved heights, so any chunk
+     * from before this version, is never waiting.
+     */
+    static java.util.Set<Integer> unfinishedSurface(ServerLevel level, ChunkAccess chunk) {
+        NaturalHeights heights = SmoothSlopesAttachments.heightsOf(chunk);
+        if (heights == null || !heights.pending()
+                || GENERATED_THIS_RUN.getOrDefault(level, java.util.Set.of()).contains(chunk.getPos())) {
+            return java.util.Set.of();
+        }
+        java.util.Set<Integer> sections = new java.util.HashSet<>();
+        for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) sections.add(heights.ground(x, z) - 1 >> 4);
+        return sections;
+    }
+
+    /** Somebody built or dug here: if this column's surface is still waiting, it stays as they left it. */
+    static void noteEdit(ServerLevel level, BlockPos pos) {
+        ChunkAccess chunk = loadedChunkOrNull(level, pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null) return;
+        NaturalHeights heights = SmoothSlopesAttachments.heightsOf(chunk);
+        if (heights != null && heights.markEdited(pos.getX() & 15, pos.getY(), pos.getZ() & 15)) {
+            chunk.setUnsaved(true);
+        }
+    }
+
+    /** Smoothing is off, so a chunk still waiting is existing land from here on. */
+    static void surfaceFinished(ChunkAccess chunk) {
+        NaturalHeights heights = SmoothSlopesAttachments.heightsOf(chunk);
+        if (heights != null && heights.pending()) {
+            heights.surfaceFinished();
+            chunk.setUnsaved(true);
+        }
+    }
+
+    private static NaturalHeights measure(ServerLevel level, ChunkAccess chunk, boolean justGenerated) {
+        int minY = level.getMinBuildHeight();
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
+        int[] ground = new int[NaturalHeights.COLUMNS];
+        for (int i = 0; i < ground.length; i++) {
+            ground[i] = groundHeight(chunk, minY, x0 + (i >> 4), z0 + (i & 15), !justGenerated);
+        }
+        return NaturalHeights.capture((x, z) -> ground[x * 16 + z],
+                (x, z) -> liquidTop(chunk, ground[x * 16 + z], x0 + x, z0 + z), justGenerated);
+    }
+
+    /** Top of the liquid standing on a column's ground, or the ground itself where it is dry. */
+    private static int liquidTop(ChunkAccess chunk, int ground, int x, int z) {
+        if (ground >= chunk.getMaxBuildHeight() || chunk.getFluidState(new BlockPos(x, ground, z)).isEmpty()) {
+            return ground;
+        }
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x,
+                HeightmapConvention.startYFromChunkHeight(chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x & 15, z & 15)), z);
+        while (pos.getY() > ground && chunk.getFluidState(pos).isEmpty()) {
+            pos.move(0, -1, 0);
+        }
+        return Math.max(ground, pos.getY() + 1);
+    }
+
+    /** Chunks that are loaded right now; never loads or waits for one. A test can hand in its own. */
+    @FunctionalInterface
+    interface LoadedChunks {
+        ChunkAccess orNull(int chunkX, int chunkZ);
+    }
+
+    /**
+     * Works out the whole chunk's wanted surface heights, once, as soon as the natural heights of
+     * all eight neighbours are known. A neighbour that is not loaded is waited for: guessing that
+     * the land simply goes on flat would bend a long slope at the chunk edge, and asking for the
+     * neighbour would force it to load. What has been seen of a neighbour is kept, so it may unload
+     * again meanwhile.
+     *
+     * <p>A neighbour without saved heights was generated by an older version of this mod, without
+     * it, or with smoothing off. Its present blocks are then measured once, with a layered top
+     * rounded to a whole block as before, and saved, so every new chunk beside it sees the same
+     * numbers. The neighbour's own blocks are not changed.
+     *
+     * @return whether the targets are ready
+     */
+    static boolean surfaceTargets(ServerLevel level, LoadedChunks chunks, ChunkPos pos, ChunkPlan plan) {
+        if (plan.targets != null) return true;
+        boolean complete = true;
+        for (int i = 0; i < 9; i++) {
+            if (plan.around[i] != null) continue;
+            ChunkAccess chunk = chunks.orNull(pos.x + i / 3 - 1, pos.z + i % 3 - 1);
+            if (chunk == null) {
+                complete = false;
+                continue;
+            }
+            NaturalHeights heights = SmoothSlopesAttachments.heightsOf(chunk);
+            if (heights == null) {
+                heights = measure(level, chunk, false);
+                SmoothSlopesAttachments.save(chunk, heights);
+            }
+            plan.around[i] = heights;
+        }
+        if (!complete) return false;
+        plan.targets = GentleSlope.targets(NaturalHeights.field(plan.around));
+        java.util.Arrays.fill(plan.around, null);
+        return true;
     }
 
     enum SectionResult { DONE, PROGRESS, BLOCKED, SURFACE_FINISHED }
 
     /** Smooth one natural 16x16x16 source section; its progress survives ticks and chunk reloads. */
     static SectionResult smoothSection(ServerLevel level, SectionSchedule.Section section, boolean surfaceOnly) {
-        if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) return SectionResult.DONE;
         ChunkPos pos = new ChunkPos(section.x(), section.z());
+        if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) {
+            ChunkAccess chunk = loadedChunkOrNull(level, pos.x, pos.z);
+            if (chunk != null) surfaceFinished(chunk);
+            return SectionResult.DONE;
+        }
         Map<ChunkPos, ChunkPlan> levelProgress = CHUNK_PROGRESS.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
         ChunkPlan plan = levelProgress.get(pos);
         if (plan == null) {
             ChunkProgress initial = startChunk(level, pos);
             if (initial == null) return SectionResult.BLOCKED;
-            plan = new ChunkPlan(initial);
+            plan = new ChunkPlan(initial, !GENERATED_THIS_RUN.getOrDefault(level, java.util.Set.of()).contains(pos));
             levelProgress.put(pos, plan);
         }
         // Empty sky sections cannot own a natural surface or cave transition. They do not need
@@ -384,7 +506,18 @@ public final class ChunkSmoothing {
             ChunkPlan shared = plan;
             ChunkProgress progress = plan.sections.computeIfAbsent(section.y(),
                     y -> new ChunkProgress(shared.natural, shared.structures, y * 16, y * 16 + 15, shared));
-            boolean advanced = continueChunk(level, pos, progress, surfaceOnly);
+            boolean advanced = continueChunk(level, pos, progress, surfaceOnly || plan.resumed);
+            if (progress.surfaceDone() && plan.surfaceSections.remove(section.y()) && plan.surfaceSections.isEmpty()) {
+                // Only just worked on, so still loaded; if not, the next run looks at finished columns once more and leaves them.
+                ChunkAccess chunk = loadedChunkOrNull(level, pos.x, pos.z);
+                if (chunk != null) surfaceFinished(chunk);
+            }
+            if (plan.resumed) {
+                if (!progress.surfaceDone()) return advanced ? SectionResult.PROGRESS : SectionResult.BLOCKED;
+                plan.sections.remove(section.y());
+                if (plan.surfaceSections.isEmpty()) levelProgress.remove(pos);
+                return SectionResult.DONE;
+            }
             // In an empty server, make natural ground available across the generated area before
             // spending the background budget on that same section's cave halo. With a player,
             // continue and finish the entire nearby section normally.
@@ -392,7 +525,10 @@ public final class ChunkSmoothing {
             if (!progress.done()) return advanced ? SectionResult.PROGRESS : SectionResult.BLOCKED;
             plan.sections.remove(section.y());
         }
-        if (++plan.finished == level.getMaxSection() - level.getMinSection()) levelProgress.remove(pos);
+        if (++plan.finished == level.getMaxSection() - level.getMinSection()) {
+            levelProgress.remove(pos);
+            GENERATED_THIS_RUN.getOrDefault(level, java.util.Set.of()).remove(pos);
+        }
         return SectionResult.DONE;
     }
 
@@ -461,9 +597,13 @@ public final class ChunkSmoothing {
         // reason to avoid reading off ownChunk here.
         int minY = level.getMinBuildHeight();
         int[][] natural = new int[HALO_SIZE][HALO_SIZE];
+        // Saved when the chunk was generated; the surface itself waits for every neighbour's saved
+        // heights too (see surfaceTargets). The one-block border below only starts the cave scan.
+        NaturalHeights own = SmoothSlopesAttachments.heightsOf(ownChunk);
         for (int dx = 0; dx <= 15; dx++) {
             for (int dz = 0; dz <= 15; dz++) {
-                natural[dx + 1][dz + 1] = groundHeight(ownChunk, minY, x0 + dx, z0 + dz, false);
+                natural[dx + 1][dz + 1] = own != null ? own.ground(dx, dz)
+                        : groundHeight(ownChunk, minY, x0 + dx, z0 + dz, false);
             }
         }
         for (int dx = -1; dx <= 16; dx++) {
@@ -474,8 +614,9 @@ public final class ChunkSmoothing {
                 int x = x0 + dx;
                 int z = z0 + dz;
                 ChunkAccess neighborChunk = loadedChunkOrNull(level, x >> 4, z >> 4);
-                natural[dx + 1][dz + 1] = neighborChunk != null
-                        ? groundHeight(neighborChunk, minY, x, z, true)
+                NaturalHeights saved = neighborChunk == null ? null : SmoothSlopesAttachments.heightsOf(neighborChunk);
+                natural[dx + 1][dz + 1] = saved != null ? saved.ground(x & 15, z & 15)
+                        : neighborChunk != null ? groundHeight(neighborChunk, minY, x, z, true)
                         : natural[clampToChunk(dx) + 1][clampToChunk(dz) + 1];
             }
         }
@@ -514,6 +655,11 @@ public final class ChunkSmoothing {
         // loadedChunkOrNull already confirmed this is a LevelChunk (never any other ChunkAccess subtype).
         LevelChunk chunk = (LevelChunk) ownChunk;
         TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
+        if (progress.plan != null && progress.plan.targets == null
+                && progress.plan.surfaceSections.contains(progress.sectionMinY >> 4)) {
+            if (!tickBudget.readTimeRemains(System.nanoTime())) return true; // enough reading for this tick; first in line next tick
+            if (!surfaceTargets(level, (x, z) -> loadedChunkOrNull(level, x, z), pos, progress.plan)) return false;
+        }
         int step = 0;
         for (; step < CHUNK_STEP_BUDGET && !progress.done() && (!surfaceOnly || !progress.surfaceDone()); step++) {
             if (!progress.surfaceDone()) {
@@ -534,7 +680,7 @@ public final class ChunkSmoothing {
     /**
      * One surface-pass step: decides this chunk's own column {@code (x0 + dx, z0 + dz)}'s plan
      * against its 3x3 natural-height window, WITHOUT writing anything yet, then either applies it
-     * and advances (if its whole real write cost -- {@link #surfaceWriteCost}, 0, 1, or 2 -- fits
+     * and advances (if its whole real write cost -- 0, 1, or 2 -- fits
      * what {@code tickBudget} has left) or defers the entire column intact (no partial write,
      * cursor unchanged, so it is retried in full on a later call once more budget exists).
      *
@@ -594,20 +740,17 @@ public final class ChunkSmoothing {
      * in {@link #stepInteriorColumn} -- is {@link ColumnSweep#tryStep}, the exact production seam
      * {@link ColumnSweepTest} fast-tests directly.
      *
-     * <p>MINECRAFT-630 review (comment 58484): a RISE_WITH_GRASS_CONVERSION/RISE_WITH_SNOW_CONVERSION
-     * column's SECOND write used to happen unconditionally, right after the first, with no readiness
-     * re-check at all -- answering the review's own question directly: no, it did not defer the
-     * second write if readiness was lost after the first; both always happened together or not at
-     * all. This now re-checks {@link #borderNeighboursReady} fresh immediately before the second
-     * write too (step index 1, below), deferring JUST that write -- never replaying the first
-     * (already applied and never revisited) and never dropping the second (left pending, retried,
-     * in order, on a later sweep, same discipline as every other deferred write in this file).
+     * <p>A RISE_WITH_GRASS_CONVERSION/RISE_WITH_SNOW_CONVERSION column's two writes (the layer, then
+     * the ground under it) happen in this one step or not at all, see {@link
+     * SmoothColumnRules#raiseAndConvert}. They used to be two steps, ticks apart if a neighbour
+     * unloaded in between (MINECRAFT-630 review, comment 58484), and everything that can happen
+     * between ticks could come between them: a save, a stop, somebody digging. Whatever the second
+     * write needs is therefore checked before the first. Both touch the same column in the same
+     * call on the server thread, so they need the same neighbours and find them equally ready.
      *
      * <p>Package-private (not {@code private}) specifically so {@link CoinstalledGameTests} can
      * call this exact method directly, against a real {@link ChunkProgress} and real {@link
-     * BlockState}s, as a production-path regression for the deferred-conversion revalidation
-     * (comment 58503/58504/58510) -- the generic string-based {@link ColumnSweepTest} pins the
-     * general pattern, but does not itself execute this method.
+     * BlockState}s, as a production-path regression.
      */
     static boolean stepSurfaceColumn(ServerLevel level, LevelChunk chunk, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
         return progress.surfaceWork.tryStep((col, stepIndex) -> {
@@ -620,52 +763,17 @@ public final class ChunkSmoothing {
             if (!progress.owns(surface - 1)) return ColumnSweep.StepOutcome.DONE;
             int minY = level.getMinBuildHeight();
             int maxY = level.getMaxBuildHeight();
-            if (!SmoothColumnRules.canInspectTop(surface - 1, false, minY, maxY)
-                    || (stepIndex == 1 && surface >= maxY)) {
+            if (!SmoothColumnRules.canInspectTop(surface - 1, false, minY, maxY)) {
                 return ColumnSweep.StepOutcome.ADVANCE;
             }
-            if (stepIndex == 1) {
-                // The second, previously-deferred write of a RISE_WITH_*_CONVERSION column started
-                // below. top is fully determined by col/progress.natural (immutable once startChunk
-                // ran) -- no block read needed to find IT. Which conversion to apply, though, is
-                // NOT re-derived from the current block state (see comment 58497/58498): step 0's
-                // own real decision is remembered in surfaceSecondWriteIsSnow and read back here
-                // unchanged, so a deferral spanning ticks can never silently reinterpret a pending
-                // snow conversion as a grass one (or vice versa).
-                BlockPos top = new BlockPos(x, surface - 1, z);
-
-                // MINECRAFT-630 review (comment 58503/58504): revalidate top's own source state
-                // against exactly what step 0 observed before ever converting it -- a deferral
-                // spanning ticks leaves a real window for a player or another mod to replace top
-                // with something else entirely, and applying the remembered conversion regardless
-                // would silently overwrite that replacement. A mismatch cancels the conversion
-                // (nothing written) rather than overwriting or deferring again -- the plan step 0
-                // made for THIS state no longer applies to whatever is there now.
-                boolean snow = progress.surfaceSecondWriteIsSnow[col];
-                boolean sourceMatches = chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col]);
-                if (!snow) {
-                    return SmoothColumnRules.resumeGrassConversion(sourceMatches, progress.expectedGrassCover[col],
-                            chunk.getBlockState(top.above()), tickBudget,
-                            () -> borderNeighboursReady(level, pos, dx, dz),
-                            () -> setViaChunk(level, chunk, top, Blocks.DIRT.defaultBlockState()));
-                }
-                return SmoothColumnRules.resumeConversion(
-                        sourceMatches, snow,
-                        () -> !chunk.getFluidState(top.above()).isEmpty(), tickBudget,
-                        () -> borderNeighboursReady(level, pos, dx, dz),
-                        () -> setViaChunk(level, chunk, top,
-                                partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR)));
-            }
-
             if (StructureBounds.containsAny(progress.structures, x, z)) {
                 return ColumnSweep.StepOutcome.ADVANCE; // inside a structure's footprint: no writes possible, free to advance regardless of budget
             }
-            int[][] around = new int[3][3];
-            for (int a = 0; a < 3; a++) {
-                for (int b = 0; b < 3; b++) {
-                    around[a][b] = progress.natural[dx + a][dz + b];
-                }
+            NaturalHeights saved = SmoothSlopesAttachments.heightsOf(chunk);
+            if (saved != null && saved.edited(dx, dz)) {
+                return ColumnSweep.StepOutcome.ADVANCE; // built or dug on before its turn came
             }
+            double target = progress.target(dx, dz);
             BlockPos top = new BlockPos(x, surface - 1, z);
             BlockState topState = chunk.getBlockState(top);
             // A thin snow layer is resolved directly to the mod's layered-snow block rather than through
@@ -679,37 +787,49 @@ public final class ChunkSmoothing {
                     : isSnow ? SmoothColumnRules.TopKind.SNOW
                     : topState.is(Blocks.GRASS_BLOCK) || topState.is(Blocks.MYCELIUM) || topState.is(Blocks.PODZOL) ? SmoothColumnRules.TopKind.GRASSY
                     : SmoothColumnRules.TopKind.PLAIN;
-            boolean coverIsAir = surface == maxY || chunk.getBlockState(top.above()).isAir();
+            BlockState cover = surface == maxY ? Blocks.AIR.defaultBlockState() : chunk.getBlockState(top.above());
+            boolean clearsGrass = cover.is(Blocks.SHORT_GRASS) && SmoothSlopesConfig.CLEAR_SHORT_GRASS.get()
+                    && Math.abs(target - surface) >= SHORT_GRASS_MAKES_WAY;
+            boolean coverIsAir = cover.isAir() || clearsGrass;
             boolean belowOccludes = chunk.getBlockState(top.below()).canOcclude();
-            SurfaceSmoother.Cell cell = SurfaceSmoother.cellOf(SurfaceSmoother.target(around));
+            SurfaceSmoother.Cell cell = SurfaceSmoother.cellOf(target);
             SmoothColumnRules.Plan plan = SmoothColumnRules.plan(kind, coverIsAir, belowOccludes, surface, cell);
 
             if (SmoothColumnRules.layerBlocked(plan.outcome(), top.getY(), surface, minY, maxY,
                     y -> !chunk.getFluidState(x, y, z).isEmpty())) {
                 return ColumnSweep.StepOutcome.ADVANCE;
             }
+            boolean toDirt = plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_GRASS_CONVERSION;
+            if (toDirt || plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION) {
+                BlockState layer = partial(layered, plan.layers(), Anchor.FLOOR);
+                BlockState ground = toDirt ? Blocks.DIRT.defaultBlockState()
+                        : partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR);
+                return SmoothColumnRules.raiseAndConvert(tickBudget, () -> borderNeighboursReady(level, pos, dx, dz),
+                        () -> setViaChunk(level, chunk, top.above(), layer),
+                        // Another mod may answer the first write by changing either block at once.
+                        () -> chunk.getBlockState(top).equals(topState) && chunk.getBlockState(top.above()).equals(layer),
+                        () -> setViaChunk(level, chunk, top, ground));
+            }
             int cost = surfaceWriteCost(plan.outcome());
+            // A rise puts its layer where the grass stood. Sinking ground has to take it away first,
+            // together with the ground's own write or not at all.
+            boolean grassFirst = clearsGrass && (plan.outcome() == SmoothColumnRules.Outcome.DROP_TO_EMPTY
+                    || plan.outcome() == SmoothColumnRules.Outcome.DROP_TO_PARTIAL);
+            if (grassFirst) cost++;
             if (!tickBudget.canAfford(cost) || !tickBudget.timeRemains(System.nanoTime())) {
-                return ColumnSweep.StepOutcome.ABORT; // this column's WHOLE operation (including a two-write rise+conversion) must wait, never half-applied -- and so must every other cost->0 column this tick
+                return ColumnSweep.StepOutcome.ABORT; // this column's WHOLE operation must wait, never half-applied -- and so must every other cost->0 column this tick
             }
             if (cost > 0 && !borderNeighboursReady(level, pos, dx, dz)) {
                 return ColumnSweep.StepOutcome.DEFER; // THIS column's own write would trigger Sable's own forcing fallback -- leave it pending, try a different column instead
             }
 
-            BlockState rise = applySurfacePlan(level, chunk, top, layered, plan);
-            if (cost > 0) {
-                tickBudget.consume(1); // this step's own write; a conversion outcome's second write is charged separately at step index 1
+            if (grassFirst) {
+                setViaChunk(level, chunk, top.above(), Blocks.AIR.defaultBlockState());
+                tickBudget.consume(1);
             }
-            if (plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_GRASS_CONVERSION
-                    || plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION) {
-                // Remembered exactly, not re-derived later -- see comment 58497/58498 and 58503/58504
-                // on step index 1 above. surfaceExpectedTopState is what step 1 revalidates against
-                // before ever converting top, so a changed-in-the-meantime replacement is cancelled
-                // rather than overwritten.
-                progress.surfaceSecondWriteIsSnow[col] = plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION;
-                if (!progress.surfaceSecondWriteIsSnow[col]) progress.expectedGrassCover[col] = rise;
-                progress.surfaceExpectedTopState[col] = topState;
-                progress.surfaceNeedsSecondWrite[col] = true; // ColumnSweep reads this right after this lambda returns, growing this lane from 1 to 2 steps
+            applySurfacePlan(level, chunk, top, layered, plan);
+            if (cost > 0) {
+                tickBudget.consume(1);
             }
             return ColumnSweep.StepOutcome.ADVANCE;
         });
@@ -816,14 +936,11 @@ public final class ChunkSmoothing {
 
     /**
      * How many real {@code set} calls {@link #applySurfacePlan} makes for a given outcome.
-     * MINECRAFT-630 review: a rising grass/snow column needs TWO writes (the new layered cell,
-     * then the dirt/snow conversion underneath it) -- counting it as one, like every other
-     * outcome, is exactly how the surface-write budget stopped being an actual cap on real writes.
+     * A rising grass/snow column's two are made and charged by {@link SmoothColumnRules#raiseAndConvert}.
      */
     private static int surfaceWriteCost(SmoothColumnRules.Outcome outcome) {
         return switch (outcome) {
-            case BLOCKED, UNCHANGED -> 0;
-            case RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> 2;
+            case BLOCKED, UNCHANGED, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> 0;
             case RISE, DROP_TO_EMPTY, DROP_TO_PARTIAL -> 1;
         };
     }
@@ -832,28 +949,14 @@ public final class ChunkSmoothing {
      * Performs this step's own write for {@code plan} -- never called unless this step's own cost
      * already fits the budget. Writes through the already-resolved {@code chunk} (see {@link
      * #stepSurfaceColumn}'s own note), not back through {@code level}.
-     *
-     * <p>MINECRAFT-630 review (comment 58484): a RISE_WITH_GRASS_CONVERSION/RISE_WITH_SNOW_CONVERSION
-     * outcome's SECOND write (the dirt/snow conversion underneath) is deliberately NOT performed
-     * here any more -- only the rise itself. {@link #stepSurfaceColumn} performs that second write
-     * separately, as its own later step, re-checking border readiness fresh for it; see that
-     * method's own comment 58484 note for why (answering the review's exact question: this pass
-     * used to write both unconditionally together, with no readiness re-check between them).
-     *
-     * @return the intended cover for a rise, otherwise null
      */
-    private static BlockState applySurfacePlan(ServerLevel level, LevelChunk chunk, BlockPos top, LayeredBlock layered, SmoothColumnRules.Plan plan) {
+    private static void applySurfacePlan(ServerLevel level, LevelChunk chunk, BlockPos top, LayeredBlock layered, SmoothColumnRules.Plan plan) {
         switch (plan.outcome()) {
-            case RISE, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> {
-                BlockState rise = partial(layered, plan.layers(), Anchor.FLOOR);
-                setViaChunk(level, chunk, top.above(), rise);
-                return rise;
-            }
+            case RISE -> setViaChunk(level, chunk, top.above(), partial(layered, plan.layers(), Anchor.FLOOR));
             case DROP_TO_EMPTY -> setViaChunk(level, chunk, top, Blocks.AIR.defaultBlockState()); // blocks above it are air
             case DROP_TO_PARTIAL -> setViaChunk(level, chunk, top, partial(layered, plan.layers(), Anchor.FLOOR));
-            case BLOCKED, UNCHANGED -> { /* no writes */ }
+            case BLOCKED, UNCHANGED, RISE_WITH_GRASS_CONVERSION, RISE_WITH_SNOW_CONVERSION -> { /* no writes here */ }
         }
-        return null;
     }
 
     /**
