@@ -85,7 +85,8 @@ final class SmoothMaterials {
         registerNewMaterial(Blocks.SOUL_SAND, "layered_soul_sand");
         registerNewMaterial(Blocks.SOUL_SOIL, "layered_soul_soil");
         registerNewMaterial(Blocks.GLOWSTONE, "layered_glowstone");
-        // BEDROCK intentionally unmapped: layer generation must never compromise world seals.
+        // Bedrock is restricted to rise-only by SmoothColumnRules; never thin the full backing.
+        registerNewMaterial(Blocks.BEDROCK, "layered_bedrock");
     }
 
     private SmoothMaterials() {}
