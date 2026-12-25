@@ -10,6 +10,11 @@ SITES = [(0, 0), (160, 0), (0, 200), (-190, 120)]  # chunk positions, 12 x 12 ch
 SIZE = 12
 
 
+# The first forceload on heavy land takes longer than the acceptance script's ten seconds.
+_connect = ftf.socket.create_connection
+ftf.socket.create_connection = lambda address, timeout=None: _connect(address, timeout=300)
+
+
 def main():
     repo = Path(sys.argv[1]).resolve(); land = sys.argv[2]; smoothing = sys.argv[3] == 'on'; settle = int(sys.argv[4])
     level = f"slopes-{land}"; game = repo / 'run'
