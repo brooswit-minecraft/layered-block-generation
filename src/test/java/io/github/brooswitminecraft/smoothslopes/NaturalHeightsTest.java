@@ -38,6 +38,25 @@ class NaturalHeightsTest {
         assertFalse(heights.markEdited(9, 63, 9), "finished land is never touched again, so there is nothing to note");
     }
 
+    @Test
+    void aHalfRaisedColumnIsSavedAndChangesNothingElse() {
+        NaturalHeights heights = NaturalHeights.capture((x, z) -> 64, (x, z) -> 70, true);
+        int[] before = heights.packed();
+        heights.setHalfRaised(4, 5, true);
+        heights.markEdited(4, 63, 5);
+        NaturalHeights again = new NaturalHeights(heights.packed(), true);
+        assertTrue(again.halfRaised(4, 5) && again.edited(4, 5), "both are remembered");
+        assertFalse(again.halfRaised(5, 4) || again.edited(5, 4));
+        assertEquals(64, again.ground(4, 5));
+        assertEquals(70, again.level(4, 5));
+        again.setHalfRaised(4, 5, false);
+        assertTrue(!again.halfRaised(4, 5) && again.edited(4, 5));
+        heights = new NaturalHeights(before, true);
+        heights.setHalfRaised(4, 5, true);
+        heights.setHalfRaised(4, 5, false);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(before, heights.packed());
+    }
+
     /** Both chunks beside an edge must see the same land, each from its own nine records. */
     @Test
     void neighbouringChunksGiveOneSlopeAcrossTheirEdge() {

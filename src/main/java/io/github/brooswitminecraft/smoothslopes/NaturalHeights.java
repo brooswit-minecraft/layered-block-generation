@@ -16,6 +16,7 @@ final class NaturalHeights {
     private static final int BITS = 13;
     private static final int MASK = (1 << BITS) - 1;
     private static final int EDITED = 1 << (2 * BITS);
+    private static final int HALF_RAISED = EDITED << 1;
 
     private final int[] columns;
     private boolean pending;
@@ -71,6 +72,19 @@ final class NaturalHeights {
         }
         columns[x * 16 + z] |= EDITED;
         return true;
+    }
+
+    /**
+     * Whether this column got its new layer while the grass or thin snow under that layer still
+     * waits to be converted. Saved, because a restart between those two writes finds the layer in
+     * place and could not tell this column from one that is finished.
+     */
+    boolean halfRaised(int x, int z) {
+        return (columns[x * 16 + z] & HALF_RAISED) != 0;
+    }
+
+    void setHalfRaised(int x, int z, boolean half) {
+        columns[x * 16 + z] = half ? columns[x * 16 + z] | HALF_RAISED : columns[x * 16 + z] & ~HALF_RAISED;
     }
 
     boolean pending() {

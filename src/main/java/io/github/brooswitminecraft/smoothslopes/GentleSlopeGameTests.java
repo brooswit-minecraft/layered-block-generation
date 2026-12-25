@@ -21,7 +21,10 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.storage.ChunkSerializer;
+import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.util.BlockSnapshot;
@@ -283,8 +286,140 @@ public final class GentleSlopeGameTests {
         helper.assertTrue(shore.ground(3, 3) == y - 4 && shore.level(3, 3) == y, "a lake counts as high as its water");
         helper.succeed();
     }
+    /** One ground of each kind the surface pass treats differently, along a hill. */
+    private static final BlockState[] GROUNDS = {
+        Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.SNOW.defaultBlockState(), Blocks.STONE.defaultBlockState(),
+        Blocks.PODZOL.defaultBlockState(), Blocks.SNOW.defaultBlockState(), Blocks.GRASS_BLOCK.defaultBlockState()};
+
+    /**
+     * The server stops after any one of the surface pass's writes, the chunk goes through the
+     * game's own save format, and a new run carries on: every block ends up as in a run nobody
+     * stopped. Stops between the layer and the conversion under it included, for grass and snow.
+     */
+    @GameTest(template = "flat_platform")
+    public static void aStopAfterAnyWriteEndsLikeAnUninterruptedRun(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos pos = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        int base = level.getMinBuildHeight() + 40;
+        withoutSavedHeights(chunk, () -> {
+            for (int shift = 0; shift < 3; shift++) {
+                int moved = shift;
+                // 1 in 3, so that the grounds and the rises and drops meet in every combination.
+                IntBinaryOperator hill = (dx, dz) -> base + Math.floorDiv(dx + moved, 3);
+                mixedStrip(level, chunk, hill, base);
+                int writes = finish(level, chunk, stripProgress(chunk, hill));
+                List<BlockState> whole = strip(level, chunk, base);
+                int stoppedOnGrass = 0;
+                int stoppedOnSnow = 0;
+                for (int stop = 0; stop <= writes; stop++) {
+                    mixedStrip(level, chunk, hill, base);
+                    writesUntil(level, chunk, stripProgress(chunk, hill), stop);
+                    saveAndReload(level, chunk, base);
+                    for (int dx = FIRST; dx <= LAST; dx++) {
+                        if (!SmoothSlopesAttachments.heightsOf(chunk).halfRaised(dx, 8)) continue;
+                        if (ground(dx).is(Blocks.SNOW)) stoppedOnSnow++;
+                        else stoppedOnGrass++;
+                    }
+                    finish(level, chunk, stripProgress(chunk, hill));
+                    List<BlockState> resumed = strip(level, chunk, base);
+                    helper.assertTrue(resumed.equals(whole), "stopped after " + stop + " of " + writes + " writes:\n"
+                            + resumed + "\ninstead of\n" + whole);
+                    for (int dx = FIRST; dx <= LAST; dx++) {
+                        helper.assertFalse(SmoothSlopesAttachments.heightsOf(chunk).halfRaised(dx, 8), "nothing may stay marked at " + dx);
+                    }
+                }
+                helper.assertTrue(stoppedOnGrass > 0 && stoppedOnSnow > 0,
+                        "some stops must fall between a column's two writes: grass " + stoppedOnGrass + ", snow " + stoppedOnSnow);
+            }
+        });
+        clearStrip(level, chunk, base);
+        helper.succeed();
+    }
+
+    /** Whatever was built or dug at a half-raised column after the restart stays. */
+    @GameTest(template = "flat_platform")
+    public static void aResumedColumnKeepsWhatWasBuiltOnItMeanwhile(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ChunkPos pos = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        BlockPos top = new BlockPos(pos.getMinBlockX() + 8, level.getMinBuildHeight() + 40, pos.getMinBlockZ() + 8);
+        int height = top.getY() + 1;
+        IntBinaryOperator hollow = (dx, dz) -> dx == 8 && dz == 8 ? height : height + 1;
+        BlockState air = Blocks.AIR.defaultBlockState();
+        BlockState built = Blocks.OBSIDIAN.defaultBlockState();
+        withoutSavedHeights(chunk, () -> {
+            for (BlockState ground : List.of(Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.SNOW.defaultBlockState())) {
+                for (BlockPos where : List.of(top, top.above())) for (BlockState edit : List.of(built, air)) {
+                    column(level, top, ground, air);
+                    SmoothSlopesAttachments.save(chunk, NaturalHeights.capture(hollow, hollow, true));
+                    writesUntil(level, chunk, columnProgress(chunk, top, hollow), 1);
+                    helper.assertTrue(level.getBlockState(top.above()).getBlock() instanceof LayeredBlock
+                            && level.getBlockState(top).equals(ground), "the server must stop between the two writes");
+                    saveAndReload(level, chunk, top.getY());
+                    level.setBlock(where, edit, 2 | 16);
+                    ChunkSmoothing.noteEdit(level, where);
+                    BlockState under = level.getBlockState(top);
+                    BlockState over = level.getBlockState(top.above());
+                    int spent = finish(level, chunk, columnProgress(chunk, top, hollow));
+                    helper.assertTrue(spent == 0 && level.getBlockState(top).equals(under) && level.getBlockState(top.above()).equals(over),
+                            edit + " at " + where + " over " + ground + " must stay, got " + level.getBlockState(top) + " under " + level.getBlockState(top.above()));
+                    helper.assertFalse(SmoothSlopesAttachments.heightsOf(chunk).halfRaised(8, 8), "and the column is finished");
+                }
+            }
+        });
+        column(level, top, air, air);
+        helper.succeed();
+    }
 
     // ---- fixtures
+
+    private static BlockState ground(int dx) {
+        return GROUNDS[dx % GROUNDS.length];
+    }
+
+    private static void mixedStrip(ServerLevel level, LevelChunk chunk, IntBinaryOperator land, int base) {
+        clearStrip(level, chunk, base);
+        for (int dx = FIRST; dx <= LAST; dx++) for (int y = base - 2; y < land.applyAsInt(dx, 8); y++) {
+            boolean top = y == land.applyAsInt(dx, 8) - 1;
+            level.setBlock(new BlockPos(chunk.getPos().getMinBlockX() + dx, y, chunk.getPos().getMinBlockZ() + 8),
+                    top ? ground(dx) : Blocks.DIRT.defaultBlockState(), 2);
+        }
+        SmoothSlopesAttachments.save(chunk, NaturalHeights.capture(land, land, true));
+    }
+
+    /** Everything between the strip's lowest and highest block. */
+    private static List<BlockState> strip(ServerLevel level, LevelChunk chunk, int base) {
+        List<BlockState> states = new java.util.ArrayList<>();
+        for (int dx = FIRST; dx <= LAST; dx++) for (int y = base - 3; y <= base + 9; y++) {
+            states.add(chunk.getBlockState(new BlockPos(chunk.getPos().getMinBlockX() + dx, y, chunk.getPos().getMinBlockZ() + 8)));
+        }
+        return states;
+    }
+
+    /** Through the game's own chunk format and back. The live chunk goes on with the heights that came back. */
+    private static void saveAndReload(ServerLevel level, LevelChunk chunk, int base) {
+        CompoundTag saved = ChunkSerializer.write(level, chunk);
+        var read = ChunkSerializer.read(level, level.getPoiManager(), new RegionStorageInfo("test", level.dimension(), "chunk"), chunk.getPos(), saved);
+        LevelChunk reloaded = ((ImposterProtoChunk) read).getWrapped();
+        if (!strip(level, reloaded, base).equals(strip(level, chunk, base))) throw new IllegalStateException("the blocks must come back as saved");
+        SmoothSlopesAttachments.save(chunk, SmoothSlopesAttachments.heightsOf(reloaded));
+    }
+
+    /** Works on until {@code writes} are spent; {@code progress} is what a stopping server loses. */
+    private static void writesUntil(ServerLevel level, LevelChunk chunk, ChunkSmoothing.ChunkProgress progress, int writes) {
+        var budget = new TickWriteBudget(1000);
+        for (int i = 0; i < 800 && 1000 - budget.remaining() < writes; i++) {
+            ChunkSmoothing.stepSurfaceColumn(level, chunk, chunk.getPos(), progress, budget);
+        }
+        if (1000 - budget.remaining() != writes) throw new IllegalStateException("could not stop after " + writes + " writes");
+    }
+
+    private static int finish(ServerLevel level, LevelChunk chunk, ChunkSmoothing.ChunkProgress progress) {
+        int spent = run(level, chunk, progress, 1000);
+        if (!progress.surfaceDone()) throw new IllegalStateException("the surface pass did not finish");
+        return spent;
+    }
 
     private static ChunkSmoothing.ChunkPlan plan(LevelChunk chunk) {
         NaturalHeights own = SmoothSlopesAttachments.heightsOf(chunk);
@@ -336,15 +471,25 @@ public final class GentleSlopeGameTests {
 
     /** @return writes spent on the column at {@code top}; every other column is shielded */
     private static int smoothColumn(ServerLevel level, LevelChunk chunk, BlockPos top, IntBinaryOperator land, int writes) {
-        ChunkPos pos = chunk.getPos();
-        int x0 = pos.getMinBlockX();
-        int z0 = pos.getMinBlockZ();
+        return run(level, chunk, columnProgress(chunk, top, land), writes);
+    }
+
+    private static ChunkSmoothing.ChunkProgress columnProgress(LevelChunk chunk, BlockPos top, IntBinaryOperator land) {
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
         int x = top.getX();
         int z = top.getZ();
-        var progress = new ChunkSmoothing.ChunkProgress(natural(land), List.of(
+        return new ChunkSmoothing.ChunkProgress(natural(land), List.of(
                 new StructureBounds(x0, z0, x - 1, z0 + 15), new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
                 new StructureBounds(x, z0, x, z - 1), new StructureBounds(x, z + 1, x, z0 + 15)));
-        return run(level, chunk, progress, writes);
+    }
+
+    private static ChunkSmoothing.ChunkProgress stripProgress(LevelChunk chunk, IntBinaryOperator land) {
+        int x0 = chunk.getPos().getMinBlockX();
+        int z0 = chunk.getPos().getMinBlockZ();
+        return new ChunkSmoothing.ChunkProgress(natural(land), List.of(
+                new StructureBounds(x0, z0, x0 + 15, z0 + 7), new StructureBounds(x0, z0 + 9, x0 + 15, z0 + 15),
+                new StructureBounds(x0, z0 + 8, x0 + FIRST - 1, z0 + 8), new StructureBounds(x0 + LAST + 1, z0 + 8, x0 + 15, z0 + 8)));
     }
 
     private static int run(ServerLevel level, LevelChunk chunk, ChunkSmoothing.ChunkProgress progress, int writes) {
@@ -370,11 +515,7 @@ public final class GentleSlopeGameTests {
             boolean top = y == land.applyAsInt(dx, 8) - 1;
             level.setBlock(new BlockPos(x0 + dx, y, z0 + 8), (top ? Blocks.GRASS_BLOCK : Blocks.DIRT).defaultBlockState(), 2);
         }
-        var progress = new ChunkSmoothing.ChunkProgress(natural(land), List.of(
-                new StructureBounds(x0, z0, x0 + 15, z0 + 7), new StructureBounds(x0, z0 + 9, x0 + 15, z0 + 15),
-                new StructureBounds(x0, z0 + 8, x0 + FIRST - 1, z0 + 8), new StructureBounds(x0 + LAST + 1, z0 + 8, x0 + 15, z0 + 8)));
-        run(level, chunk, progress, 1000);
-        if (!progress.surfaceDone()) throw new IllegalStateException("the surface pass did not finish");
+        finish(level, chunk, stripProgress(chunk, land));
         double[] heights = new double[LAST - FIRST + 1];
         for (int dx = FIRST; dx <= LAST; dx++) {
             BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x0 + dx, base + 9, z0 + 8);
