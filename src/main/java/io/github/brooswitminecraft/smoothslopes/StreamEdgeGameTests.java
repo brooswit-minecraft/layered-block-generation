@@ -105,7 +105,7 @@ public final class StreamEdgeGameTests {
                 }).thenSucceed();
     }
 
-    /** Water that is given another tick forever holds its chunk for the limit, then the hill is smoothed. */
+    /** Water that always has another tick to come holds its chunk for the limit, then the hill is smoothed. */
     @GameTest(template = "flat_platform", timeoutTicks = 1200)
     public static void liquidThatNeverRestsHoldsForTheLimitOnly(GameTestHelper helper) {
         Site restless = new Site(helper, 3080, 3000);
@@ -116,12 +116,9 @@ public final class StreamEdgeGameTests {
                     restless.generate();
                     pool[0] = restless.at(13, restless.hill(13) - 1, 8);
                     restless.level.setBlock(pool[0], Blocks.WATER.defaultBlockState(), 2);
+                    restless.level.scheduleTick(pool[0], Fluids.FLOWING_WATER, 100_000);
                 })
-                .thenWaitUntil(() -> {
-                    restless.level.scheduleTick(pool[0], Fluids.WATER, 5);
-                    restless.watch();
-                    restless.finished();
-                })
+                .thenWaitUntil(() -> { restless.watch(); restless.finished(); })
                 .thenExecute(() -> {
                     int waited = restless.waited();
                     helper.assertTrue(waited >= LiquidWait.LIMIT_TICKS && waited < LiquidWait.LIMIT_TICKS + 100,

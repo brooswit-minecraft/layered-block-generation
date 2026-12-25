@@ -33,12 +33,12 @@ jobs:
           grep -v "^$" gametest.log | grep -iE "gametest|failed|passed|required|stream edge" | tail -n 60
   smoothed:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         land: [vanilla, ftf]
-        version: [main, candidate, restart]
+        version: ['off', main, candidate, restart]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -50,6 +50,6 @@ jobs:
       - run: python3 tools/slope-measure/instrument.py .
       - if: matrix.land == 'ftf'
         run: ./gradlew runFtfPresetData --no-daemon
-      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} on 900 build/ftf-preset-data/freeterraforged_default_preset ${{ matrix.version }}
+      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} ${{ matrix.version == 'off' && 'off' || 'on' }} 900 build/ftf-preset-data/freeterraforged_default_preset ${{ matrix.version }}
       - if: failure()
         run: tail -n 80 slopes-*.log

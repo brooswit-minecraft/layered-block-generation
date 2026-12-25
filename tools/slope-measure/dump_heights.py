@@ -32,8 +32,10 @@ def settled(cmd, log, limit):
 def main():
     repo = Path(sys.argv[1]).resolve(); land = sys.argv[2]; smoothing = sys.argv[3] == 'on'; settle = int(sys.argv[4])
     level = f"slopes-{land}"; game = repo / 'run'
+    if land == 'ftf': del SITES[4:]
     ftf.SEED = 0 if land == 'vanilla' else ftf.SEED
     ftf.write_server_properties(game, 25580, 25590, level, smoothing)
+    with open(game / 'server.properties', 'a') as f: f.write('max-tick-time=-1\n')
     if land == 'vanilla':  # plain game: leave FreeTerraForged off the classpath
         real = ftf.subprocess.Popen
         ftf.subprocess.Popen = lambda args, **kw: real(['runServer' if a == 'runFtfAcceptanceServer' else a for a in args], **kw)
@@ -42,10 +44,16 @@ def main():
     process, log = ftf.run_server(repo, Path(f'{level}.log').resolve())
     cmd = lambda *c: ftf.rcon('127.0.0.1', 25590, ftf.RCON_PASSWORD, *c)
     try:
-        for cx, cz in SITES:
-            print(cmd(f"forceload add {cx*16} {cz*16} {(cx+SIZE-1)*16} {(cz+SIZE-1)*16}")[0], flush=True)
-        if len(sys.argv) > 6 and sys.argv[6] == 'restart':
-            time.sleep(1)
+        restart = len(sys.argv) > 6 and sys.argv[6] == 'restart'
+        if restart: print(cmd("tick freeze")[0], flush=True)
+        for cx, cz in SITES:  # small patches, so that the game ticks in between, as it does around a player
+            for a in range(0, SIZE, 4):
+                for b in range(0, SIZE, 4):
+                    cmd(f"forceload add {(cx+a)*16} {(cz+b)*16} {(cx+a+3)*16} {(cz+b+3)*16}")
+            print('loaded', cx, cz, flush=True)
+        if restart:
+            print(cmd("tick step 30")[0], flush=True)
+            time.sleep(8)
             print('BEFORE STOP', cmd("time query gametime")[0], flush=True)
             ftf.stop_server(process, log, 25590)
             time.sleep(3)
