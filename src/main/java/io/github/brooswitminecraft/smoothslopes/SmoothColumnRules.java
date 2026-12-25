@@ -26,6 +26,8 @@ public final class SmoothColumnRules {
         SNOW,
         /** Anything else with a layered form (stone, dirt, a full snow block, ...). */
         PLAIN,
+        /** A full bedrock seal may receive a decorative rise into air, but must never be thinned. */
+        BEDROCK,
     }
 
     /** What happens to a column, and how full the moved cell ends up (0 when that's not meaningful). */
@@ -113,6 +115,7 @@ public final class SmoothColumnRules {
             };
             return new Plan(outcome, cell.layers());
         }
+        if (kind == TopKind.BEDROCK) return Plan.BLOCKED;
         return cell.layers() == 0 ? new Plan(Outcome.DROP_TO_EMPTY, 0) : new Plan(Outcome.DROP_TO_PARTIAL, cell.layers());
     }
 }
