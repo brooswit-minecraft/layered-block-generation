@@ -322,4 +322,53 @@ public final class CoinstalledGameTests {
         }
         helper.succeed();
     }
+    /** An actual section scan must finish the nearby cave floor without reading/writing every
+     * deeper cave in the chunk first. Both fixture floors use the normal real block path. */
+    @GameTest(template = "flat_platform")
+    public static void selectedSectionWritesItsCaveBeforeDeeperSection(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos pos = new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4);
+        int x0 = pos.getMinBlockX(), z0 = pos.getMinBlockZ();
+        int x = x0 + 8, z = z0 + 8;
+        int minY = level.getMinBuildHeight();
+        int high = minY + 40, low = minY + 24;
+        for (int floor : new int[] {high, low}) {
+            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                int y = floor + (dx == 0 && dz == 0 ? 0 : 1);
+                for (int clear = y - 3; clear <= y + 5; clear++)
+                    level.setBlock(new BlockPos(x + dx, clear, z + dz), Blocks.AIR.defaultBlockState(), 2);
+                level.setBlock(new BlockPos(x + dx, y - 2, z + dz), Blocks.STONE.defaultBlockState(), 2);
+                level.setBlock(new BlockPos(x + dx, y - 1, z + dz), Blocks.STONE.defaultBlockState(), 2);
+                level.setBlock(new BlockPos(x + dx, y, z + dz), Blocks.STONE.defaultBlockState(), 2);
+            }
+        }
+        int[][] natural = new int[18][18];
+        for (int[] row : natural) Arrays.fill(row, high + 20);
+        List<StructureBounds> structures = List.of(
+                new StructureBounds(x0, z0, x - 1, z0 + 15),
+                new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
+                new StructureBounds(x, z0, x, z - 1),
+                new StructureBounds(x, z + 1, x, z0 + 15));
+        int bottom = high & ~15;
+        ChunkSmoothing.ChunkProgress selected = new ChunkSmoothing.ChunkProgress(natural, structures, bottom, bottom + 15);
+        TickWriteBudget budget = new TickWriteBudget(100);
+        for (int i = 0; i < 1800 && !selected.haloDone(); i++)
+            ChunkSmoothing.stepHaloColumn(level, pos, selected, budget);
+        helper.assertTrue(selected.haloDone(), "a single section and its small halo must complete without a full-height scan");
+        var center = selected.halo[9][9];
+        helper.assertTrue(center.stream().anyMatch(t -> !t.ceiling() && t.topSolidY() == high),
+                "the chosen cave floor is discovered");
+        helper.assertFalse(center.stream().anyMatch(t -> t.topSolidY() == low),
+                "the deeper, separately scheduled floor is not read in this halo");
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        for (int i = 0; i < 300 && !selected.interiorWork.allDone(); i++)
+            ChunkSmoothing.stepInteriorColumn(level, chunk, pos, selected, budget);
+        helper.assertTrue(selected.interiorWork.allDone(), "the selected section completes");
+        helper.assertTrue(level.getBlockState(new BlockPos(x, high + 1, z)).getBlock() instanceof LayeredBlock,
+                "nearby floor is smoothed now using the real transition and block-write path");
+        helper.assertTrue(level.getBlockState(new BlockPos(x, low + 1, z)).isAir(),
+                "farther floor stays untouched until its own section gets its turn");
+        helper.succeed();
+    }
 }

@@ -10,6 +10,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /** Applies {@link DebugBorderHold} to the underground pass only, on top of the mod's own check. */
 @Mixin(value = ChunkSmoothing.class, remap = false)
@@ -27,5 +28,14 @@ abstract class ChunkSmoothingHoldMixin {
         if (DebugBorderHold.holds(level, chunkX, chunkZ)) {
             info.setReturnValue(info.getReturnValue() + ", held by the QA fixture");
         }
+    }
+    /** Observe genuine landed writes and distinguish artificial holds from real unavailable neighbors. */
+    @Inject(method = "observeDeferredEvent", at = @At("HEAD"))
+    private static void observeDeferredEvent(ServerLevel level, ChunkPos pos, int dx, int dz,
+            int x, int y, int z, boolean ceiling, String event, CallbackInfo info) {
+        boolean held = "DEFERRED".equals(event) && DebugBorderHold.holdsNeighbour(level, pos.x, pos.z, dx, dz);
+        boolean ready = held && ChunkSmoothingInvoker.sableNeighbourReady(level, pos.x, pos.z)
+                && ChunkSmoothingInvoker.borderNeighboursReady(level, pos, dx, dz);
+        DebugBorderHold.observe(level, x, y, z, ceiling, event, held, ready);
     }
 }

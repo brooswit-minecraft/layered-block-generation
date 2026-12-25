@@ -27,6 +27,23 @@ final class CaveTransitionMath {
         return ceiling ? -y : y;
     }
 
+    /** Match the physically closest same-kind surface in the section halo, not a full-height ordinal.
+     *  Ties prefer the upper surface, matching the original descending scan order. */
+    static Integer nearestOriented(java.util.List<UndergroundTransitionScan.Transition> candidates,
+            boolean ceiling, int centerY) {
+        Integer nearest = null;
+        int distance = NEIGHBOR_TOLERANCE + 1;
+        for (var candidate : candidates) {
+            if (candidate.ceiling() != ceiling) continue;
+            int delta = Math.abs(candidate.topSolidY() - centerY);
+            if (delta < distance || (delta == distance && nearest != null && candidate.topSolidY() > nearest)) {
+                distance = delta;
+                nearest = candidate.topSolidY();
+            }
+        }
+        return nearest == null ? null : orient(nearest, ceiling) + 1;
+    }
+
     /**
      * @param neighborOriented the neighbour's own transition at this index/kind, already {@link #orient}ed, or
      *                          null if it has none
