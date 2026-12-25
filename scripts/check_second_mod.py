@@ -12,7 +12,8 @@ smoothing does to this ground, the obsidian one what the ground was before. Bloc
 the saved world:
 
 1. In a new world (its spawn chunks are made while the server is still starting), ash became what stone
-   became, with the same layers in the same places, and slag and dust are untouched.
+   became, with the same layers in the same places (at the edges of chunks underground: about as many,
+   see UNDERGROUND_TOLERANCE), and slag and dust are untouched.
 2. A data pack that adds slag to the tag, taken in with /reload, makes new slag ground smooth like stone,
    and changes nothing that already existed.
 3. After a restart all of that is still there, and new ground is smoothed the same way.
@@ -41,9 +42,13 @@ OBSIDIAN = "minecraft:obsidian"
 MATERIALS = ("ash", "slag", "dust")
 COMPARED = 4  # chunks along each side of a compared area
 LEAST = {"surface": 100, "cave floor": 25, "cave ceiling": 25}
-# How much of the underground may differ from stone. Which of two neighbouring chunks is smoothed first
-# is up to the server's timing, and underground the second one sees what the first one did.
+# Underground, a chunk is smoothed by its own caves as they were generated, plus one block of each chunk
+# beside it, and those may be finished already. So the outer columns of a chunk depend on which chunk was
+# smoothed first, which is up to the server's timing, in stone just as in any other ground. They can't be
+# compared layer by layer: there it only has to be about as much, and only of the right material. In all
+# other columns this much may differ, for a wall or gap so thin that two sections of the chunk share it.
 UNDERGROUND_TOLERANCE = 0.02
+EDGE_SHARE = 0.5
 SLAG_PACK = {
     "pack.mcmeta": {"pack": {"pack_format": 48, "description": "Lets slag be smoothed"}},
     "data/smoothslopes/tags/block/smoothable.json": {"values": ["secondmod:slag_block"]},
@@ -198,8 +203,12 @@ def compare(area, smoothed):
                 if "layers=" in got:
                     counts[f"{material} layers"] += int(got.partition("layers=")[2].partition(",")[0].rstrip("]"))
             if height < top or not thick:
-                counts[f"{material} underground changes"] += changed
-                counts[f"{material} underground differences"] += got != wanted
+                where = "chunk edge" if {x & 15, z & 15} & {0, 15} else "inside chunk"
+                counts[f"{material} underground changes, {where}"] += changed
+                counts[f"{material} underground changed too, {where}"] += got != expected(was, material)
+                counts[f"{material} underground differences, {where}"] += got != wanted
+                if got.partition("[")[0] not in (AIR, f"secondmod:{material}_block", f"secondmod:layered_{material}"):
+                    problem(f"{material} has another block underground", x, z, height, got, wanted)
             elif got != wanted:
                 problem(f"{material} surface differs from stone", x, z, height, got, wanted)
 
@@ -208,9 +217,15 @@ def compare(area, smoothed):
             for place, least in LEAST.items():
                 if counts[f"{material} {place}"] < least:
                     problems.append(f"only {counts[f'{material} {place}']} smoothed blocks of {material}: {place}")
-            if counts[f"{material} underground differences"] > UNDERGROUND_TOLERANCE * counts[f"{material} underground changes"]:
-                problems.append(f"{material} differs from stone underground in {counts[f'{material} underground differences']}"
-                                f" blocks, where stone changed in {counts[f'{material} underground changes']}")
+            stone_changed, changed_too, differ = (
+                {where: counts[f"{material} underground {what}, {where}"] for where in ("inside chunk", "chunk edge")}
+                for what in ("changes", "changed too", "differences"))
+            if differ["inside chunk"] > UNDERGROUND_TOLERANCE * stone_changed["inside chunk"]:
+                problems.append(f"{material} differs from stone underground in {differ['inside chunk']}"
+                                f" blocks, where stone changed in {stone_changed['inside chunk']}")
+            if changed_too["chunk edge"] < EDGE_SHARE * stone_changed["chunk edge"]:
+                problems.append(f"{material} was hardly smoothed underground at chunk edges: {changed_too['chunk edge']}"
+                                f" blocks, where stone changed in {stone_changed['chunk edge']}")
         elif counts[f"{material} stone would have changed"] < LEAST["surface"]:
             problems.append(f"too little {material} where smoothing would have done something")
     return problems, counts

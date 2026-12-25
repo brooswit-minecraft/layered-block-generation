@@ -141,9 +141,28 @@ class TestComparing(unittest.TestCase):
 
     def test_only_a_few_underground_differences_pass(self):
         area = ground()
-        for wrong, x in enumerate((0, 1, 2, 3, 4, 5, 6)):
-            area["mixed"][x, 0] = put(area["mixed"][x, 0], 9, "secondmod:ash_block")
-            self.assertEqual(bool(check.compare(area, {"ash"})[0]), wrong + 1 > 0.02 * 240)
+        for wrong, x in enumerate((1, 2, 3, 4, 5, 6)):
+            area["mixed"][x, 1] = put(area["mixed"][x, 1], 9, "secondmod:ash_block")
+            self.assertEqual(bool(check.compare(area, {"ash"})[0]), wrong + 1 > 0.02 * 2 * 9 * 11)
+
+    def test_other_layers_underground_pass_only_at_the_edge_of_a_chunk(self):
+        for x, fails in ((0, False), (1, True)):
+            area = ground()
+            for z in range(1, 12):
+                area["mixed"][x, z] = put(area["mixed"][x, z], 9, "secondmod:layered_ash[anchor=floor,layers=11]")
+            self.assertEqual(any("differs from stone underground" in problem
+                                 for problem in check.compare(area, {"ash"})[0]), fails)
+
+    def test_chunk_edges_must_still_be_smoothed_and_of_the_right_ground(self):
+        area = ground()
+        for x in range(10):
+            for z in range(12):
+                if x == 0 or z == 0:
+                    for height, block in ((9, "secondmod:ash_block"), (14, AIR)):
+                        area["mixed"][x, z] = put(area["mixed"][x, z], height, block)
+        self.assertEqual([problem for problem in check.compare(area, {"ash"})[0] if "hardly" not in problem], [])
+        self.assertTrue(check.compare(area, {"ash"})[0])
+        self.assertIn("another block underground", self.wrong(0, 9, layered(12, "floor"))[0])
 
     def test_ground_that_smoothing_never_reached_fails(self):
         area = ground()
