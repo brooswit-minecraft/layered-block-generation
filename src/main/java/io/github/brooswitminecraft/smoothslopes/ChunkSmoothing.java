@@ -205,8 +205,13 @@ public final class ChunkSmoothing {
      */
     static TickWriteBudget beginTick(ServerLevel level) {
         WRITE_BUDGET_THIS_TICK.beginTick(level, System.nanoTime());
+        MovingLiquid moving = MOVING_LIQUID.get(level);
+        if (moving != null) moving.beginTick();
         return WRITE_BUDGET_THIS_TICK.forKey(level);
     }
+
+    /** What this tick has found out about liquid still on its way, shared like the budget above. */
+    private static final Map<ServerLevel, MovingLiquid> MOVING_LIQUID = new ConcurrentHashMap<>();
 
     /** Per-level, per-chunk smoothing progress, surviving across multiple {@link #smoothSection} calls. */
     private static final Map<ServerLevel, Map<ChunkPos, ChunkPlan>> CHUNK_PROGRESS = new ConcurrentHashMap<>();
@@ -222,6 +227,8 @@ public final class ChunkSmoothing {
         final NaturalHeights[] around = new NaturalHeights[9];
         /** Sections holding natural surface that has not been smoothed yet. */
         final java.util.Set<Integer> surfaceSections = new java.util.HashSet<>();
+        final int lowestSurface;
+        final LiquidWait liquids = new LiquidWait();
         /** Loaded from a save with only its surface left to do; its sections were queued for that alone. */
         final boolean resumed;
         double[] targets;
@@ -233,9 +240,12 @@ public final class ChunkSmoothing {
             structures = initial.structures;
             highestSurface = java.util.Arrays.stream(natural).flatMapToInt(java.util.Arrays::stream)
                     .max().orElse(Integer.MIN_VALUE);
+            int lowest = Integer.MAX_VALUE;
             for (int dx = 1; dx <= 16; dx++) for (int dz = 1; dz <= 16; dz++) {
                 surfaceSections.add(natural[dx][dz] - 1 >> 4);
+                lowest = Math.min(lowest, natural[dx][dz]);
             }
+            lowestSurface = lowest;
         }
     }
 
@@ -368,6 +378,7 @@ public final class ChunkSmoothing {
         CHUNK_PROGRESS.remove(level);
         GENERATED_THIS_RUN.remove(level);
         WRITE_BUDGET_THIS_TICK.forget(level);
+        MOVING_LIQUID.remove(level);
     }
 
     /**
@@ -480,6 +491,12 @@ public final class ChunkSmoothing {
         plan.targets = GentleSlope.targets(NaturalHeights.field(plan.around));
         java.util.Arrays.fill(plan.around, null);
         return true;
+    }
+
+    /** This chunk's work is parked until it loads again. */
+    static void parked(ServerLevel level, ChunkPos pos) {
+        ChunkPlan plan = CHUNK_PROGRESS.getOrDefault(level, Map.of()).get(pos);
+        if (plan != null) plan.liquids.startOver();
     }
 
     enum SectionResult { DONE, PROGRESS, BLOCKED, SURFACE_FINISHED }
@@ -655,10 +672,17 @@ public final class ChunkSmoothing {
         // loadedChunkOrNull already confirmed this is a LevelChunk (never any other ChunkAccess subtype).
         LevelChunk chunk = (LevelChunk) ownChunk;
         TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
-        if (progress.plan != null && progress.plan.targets == null
-                && progress.plan.surfaceSections.contains(progress.sectionMinY >> 4)) {
-            if (!tickBudget.readTimeRemains(System.nanoTime())) return true; // enough reading for this tick; first in line next tick
-            if (!surfaceTargets(level, (x, z) -> loadedChunkOrNull(level, x, z), pos, progress.plan)) return false;
+        if (progress.plan != null && progress.plan.surfaceSections.contains(progress.sectionMinY >> 4)) {
+            ChunkPlan plan = progress.plan;
+            LoadedChunks loaded = (x, z) -> loadedChunkOrNull(level, x, z);
+            if (plan.targets == null) {
+                if (!tickBudget.readTimeRemains(System.nanoTime())) return true; // enough reading for this tick; first in line next tick
+                if (!surfaceTargets(level, loaded, pos, plan)) return false;
+            }
+            // Ground a stream is about to cover still looks dry. Only this surface waits, and not for long.
+            MovingLiquid moving = MOVING_LIQUID.computeIfAbsent(level, l -> new MovingLiquid());
+            if (plan.liquids.holds(level.getGameTime(), () -> moving.reaches(loaded, pos, plan.lowestSurface,
+                    () -> tickBudget.readTimeRemains(System.nanoTime())))) return false;
         }
         int step = 0;
         for (; step < CHUNK_STEP_BUDGET && !progress.done() && (!surfaceOnly || !progress.surfaceDone()); step++) {
