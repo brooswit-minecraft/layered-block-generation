@@ -1136,9 +1136,9 @@ public final class ChunkSmoothing {
         DeferredWriteEvents.Write write = applied == null ? DeferredWriteEvents.Write.NONE
                 : applied.landed() ? DeferredWriteEvents.Write.LANDED : DeferredWriteEvents.Write.REJECTED;
         DeferredWriteEvents.Event event = DeferredWriteEvents.classify(wasPending, outcome, write);
-        if (event == DeferredWriteEvents.Event.NONE || !SmoothSlopesMod.LOGGER.isDebugEnabled()) {
-            return;
-        }
+        if (event == DeferredWriteEvents.Event.NONE) return;
+        observeDeferredEvent(level, pos, dx, dz, x, center.topSolidY(), z, center.ceiling(), event.name());
+        if (!SmoothSlopesMod.LOGGER.isDebugEnabled()) return;
         String kind = center.ceiling() ? "ceiling" : "floor";
         int y = center.topSolidY();
         switch (event) {
@@ -1157,6 +1157,14 @@ public final class ChunkSmoothing {
             case NONE -> { }
         }
     }
+
+    /**
+     * Command-free, no-op observation seam. The separate QA fixture may observe the exact
+     * already-classified deferred write event without depending on rotating log files. This
+     * method never influences scheduling, block state or readiness.
+     */
+    private static void observeDeferredEvent(ServerLevel level, ChunkPos pos, int dx, int dz,
+            int x, int y, int z, boolean ceiling, String event) { }
 
     /** Clamps a halo offset (-1..16) back into this chunk's own 0..15 range, for the unloaded-neighbour fallback. */
     private static int clampToChunk(int offset) {

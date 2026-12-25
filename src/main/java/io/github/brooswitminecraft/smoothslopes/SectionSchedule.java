@@ -21,6 +21,9 @@ final class SectionSchedule {
     private final Map<Section, Long> orders = new HashMap<>();
     private final java.util.Set<Section> backgroundSurfaces = new java.util.HashSet<>();
     private final java.util.Set<Section> waiting = new java.util.HashSet<>();
+    // A released dependency may need several write-budget slices. Do not throw the
+    // section behind all fresh work after its first successful slice.
+    private final java.util.Set<Section> resuming = new java.util.HashSet<>();
     private final PriorityQueue<Retry> retries = new PriorityQueue<>(
             java.util.Comparator.comparingLong(Retry::tick));
     private static final java.util.Comparator<Entry> PRIORITY =
@@ -58,7 +61,7 @@ final class SectionSchedule {
 
     void add(Section section) {
         if (!active.containsKey(section) && !waiting.contains(section))
-            insert(section, orders.computeIfAbsent(section, ignored -> sequence++), false);
+            insert(section, orders.computeIfAbsent(section, ignored -> sequence++), resuming.contains(section));
     }
 
     /** Initial hint from the new chunk's own heightmap; never changes player-present priority. */
@@ -76,6 +79,7 @@ final class SectionSchedule {
     void finish(Section section) {
         orders.remove(section);
         backgroundSurfaces.remove(section);
+        resuming.remove(section);
     }
 
     /** A dependency-blocked near section stays pending without monopolizing ready work. */
@@ -93,6 +97,7 @@ final class SectionSchedule {
         while (!retries.isEmpty() && retries.peek().tick <= tick) {
             Section section = retries.remove().section;
             waiting.remove(section);
+            resuming.add(section);
             insert(section, orders.computeIfAbsent(section, ignored -> sequence++), true);
         }
     }

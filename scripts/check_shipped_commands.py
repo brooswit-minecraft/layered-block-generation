@@ -10,57 +10,53 @@
 Usage: python3 scripts/check_shipped_commands.py <mod jar> --qa-fixture <jar> --layered-blocks <jar>
 """
 import argparse
-import re
+from dataclasses import dataclass
 import tempfile
 import time
 from pathlib import Path
 
 import neoforge_server as neoforge
 
-TEST_COMMANDS = [f"smoothslopes debug {name}" for name in ("status", "hold all", "hold 0 0", "release")]
-STATUS = r"(\d+) chunk\(s\) still smoothing .*?(\d+) underground write\(s\) waiting"
+TEST_COMMANDS = [f"smoothslopes debug {name}" for name in ("status", "hold all", "hold 0 0", "release", "cohort 0 0 15 15")]
 # Two areas of 8 x 8 chunks, far from spawn and from each other, so each is new when it is loaded.
 FIRST_AREA = "2000 2000 2127 2127"
 SECOND_AREA = "4000 4000 4127 4127"
 
 
-DEFERRED = re.compile(r"Deferred (floor|ceiling) transition at (-?\d+) (-?\d+) (-?\d+): neighbouring chunk not ready \((.*)\)")
-APPLIED = re.compile(r"Applied deferred (floor|ceiling) write \(transition at (-?\d+) (-?\d+) (-?\d+)\) to ")
+COHORT = r"QA cohort held=(\d+) early=(\d+) landed=(\d+) released=(true|false)"
 
 
-def held_ready_transitions(log_text):
-    """Only holds artificially delaying fully-ready source/neighbour chunks in our second area."""
-    found = set()
-    for match in DEFERRED.finditer(log_text):
-        kind, x, y, z, detail = match.groups()
-        x, y, z = map(int, (x, y, z))
-        if not (4000 <= x <= 4127 and 4000 <= z <= 4127):
-            continue
-        if "held by the QA fixture" in detail and not any(
-                unavailable in detail for unavailable in ("not loaded", "generation FULL no", "ticket FULL no")):
-            found.add((kind, str(x), str(y), str(z)))
-    return found
+@dataclass(frozen=True)
+class Cohort:
+    held: int
+    early: int
+    landed: int
+    released: bool
+
+    @classmethod
+    def from_match(cls, match):
+        held, early, landed, released = match.groups()
+        result = cls(int(held), int(early), int(landed), released == "true")
+        if result.early or result.landed > result.held or (not result.released and result.landed):
+            raise RuntimeError(f"Invalid exact held cohort: {result}")
+        return result
 
 
-def landed_transitions(log_text):
-    return {match.groups() for match in APPLIED.finditer(log_text)}
+def cohort_status(server):
+    return Cohort.from_match(server.run(f"smoothslopes debug cohort {SECOND_AREA}", COHORT))
 
 
-def debug_log(root):
-    path = root / "logs" / "debug.log"
-    return path.read_text(errors="replace") if path.exists() else ""
-
-
-def wait_until(server, what, measure, done, seconds=240):
+def wait_until(server, what, released, done, minimum_held=0, frozen_held=None, seconds=240):
     deadline = time.monotonic() + seconds
     while True:
-        # A real command also guarantees the test server is still responding.
-        server.run("smoothslopes debug status", STATUS)
-        result = measure()
+        result = cohort_status(server)
+        if result.released != released or result.held < minimum_held or (
+                frozen_held is not None and result.held != frozen_held):
+            raise RuntimeError(f"Held cohort changed unexpectedly: {result}")
         if done(result):
             return result
         if time.monotonic() > deadline:
-            raise RuntimeError(f"Not within {seconds} seconds: {what} (matching writes: {len(result)})")
+            raise RuntimeError(f"Not within {seconds} seconds: {what} ({result})")
         time.sleep(3)
 
 
@@ -95,16 +91,17 @@ def main():
             server.run("smoothslopes debug hold all", r"Holding every chunk")
             server.run(f"forceload add {SECOND_AREA}", r"[Mm]arked \d+ chunks", 120)
             held = wait_until(server, "a hold makes fully ready underground writes wait",
-                              lambda: held_ready_transitions(debug_log(root)), lambda cohort: len(cohort) >= 20)
-            before_release = debug_log(root)
-            if held & landed_transitions(before_release):
-                raise RuntimeError("A held ready write landed before release")
+                              False, lambda cohort: cohort.held >= 20)
             server.run("smoothslopes debug release", r"Released the hold on every chunk")
-            landed = wait_until(server, "ending the hold lets those same writes land",
-                                lambda: held & landed_transitions(debug_log(root)[len(before_release):]),
-                                lambda cohort: len(cohort) > len(held) // 2)
-        print(f"Verified: {len(held)} fully-ready underground writes waited during the hold, "
-              f"{len(landed)} of those same writes landed after it ended", flush=True)
+            # The release can freeze more held writes discovered between the last poll and
+            # the command. Freeze the exact set size now; after this it may not change.
+            frozen = wait_until(server, "release freezes the held cohort", True, lambda _: True,
+                                minimum_held=held.held)
+            landed = wait_until(server, "ending the hold lets those same writes land", True,
+                                lambda cohort: cohort.landed > cohort.held // 2,
+                                frozen_held=frozen.held)
+        print(f"Verified: {frozen.held} fully-ready underground writes waited during the hold, "
+              f"{landed.landed} of those same writes landed after it ended", flush=True)
 
 
 if __name__ == "__main__":

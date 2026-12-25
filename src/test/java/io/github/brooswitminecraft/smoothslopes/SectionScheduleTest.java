@@ -94,6 +94,27 @@ class SectionScheduleTest {
         assertTrue(reached, "80 repeatedly blocked peers must not monopolize the 16-per-tick drain");
     }
 
+    @Test void progressingRetryRetainsItsBoundedRetryLaneUntilComplete() {
+        SectionSchedule work = new SectionSchedule();
+        var resumed = section(0,0,0);
+        work.add(resumed);
+        assertEquals(resumed, work.poll());
+        work.retryAt(resumed, 4);
+        for (int i = 100; i < 300; i++) work.add(section(i,0,0));
+        work.advance(4);
+        assertEquals(resumed, work.poll());
+        // The released section wrote a slice but did not finish. This used to put it
+        // behind all 200 fresh sections, including on the next tick.
+        work.add(resumed);
+        work.advance(5);
+        assertEquals(resumed, work.poll());
+        work.add(resumed);
+        work.advance(6);
+        assertEquals(resumed, work.poll());
+        work.finish(resumed);
+        assertEquals(section(100,0,0), work.poll());
+    }
+
     @Test void retryDoesNotWaitBehindFreshBacklogButCannotMonopolizeIt() {
         SectionSchedule work = new SectionSchedule();
         for (int i = 0; i < 12; i++) {
