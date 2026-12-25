@@ -100,9 +100,20 @@ final class SmoothMaterials {
                 .filter(LayeredBlock.class::isInstance).map(LayeredBlock.class::cast).orElse(null));
     }
 
-    /** The layered variant of a base block, or null if it has none. */
+    /** The layered variant of a base block, or null if it has none. Used by both passes. */
     static LayeredBlock layeredFor(Block base) {
         Supplier<? extends LayeredBlock> layered = LAYERED_BY_BASE.get(base);
         return layered == null ? null : layered.get();
+    }
+
+    /**
+     * {@link #layeredFor} for the open-sky surface pass, plus mossy cobblestone. On open ground
+     * mossy cobblestone is the boulders of old growth taiga, which are terrain. Underground it is
+     * the floor and walls of monster rooms, and those are placed as a feature, so
+     * {@link StructureBounds} can't shield them the way it shields real structures. Keeping
+     * mossy cobblestone out of {@link #layeredFor} keeps the underground pass off them.
+     */
+    static LayeredBlock surfaceLayeredFor(Block base) {
+        return base == Blocks.MOSSY_COBBLESTONE ? LayeredSlopesMod.LAYERED_MOSSY_COBBLESTONE.get() : layeredFor(base);
     }
 }
