@@ -39,6 +39,23 @@ sub('SmoothSlopesListener.java',
     }
     private static void onChunkLoadReal(ChunkEvent.Load event) {
 '''))
-sub('ChunkSmoothing.java', ('        BlockState oldState = chunk.setBlockState(pos, newState, false);\n', '''        if (Math.abs(pos.getX() - 743) <= 1 && Math.abs(pos.getZ() + 3733) <= 1) System.out.println("MODWRITE " + pos + " " + chunk.getBlockState(pos) + " -> " + newState);
-        BlockState oldState = chunk.setBlockState(pos, newState, false);
+sub('ChunkSmoothing.java', ('        BlockState oldState = chunk.setBlockState(pos, newState, false);\n', '''        BlockState oldState = chunk.setBlockState(pos, newState, false);
+        if (level.dimension() == net.minecraft.world.level.Level.OVERWORLD) WRITTEN.put(pos.immutable(), oldState + " -> " + newState + " at " + level.getGameTime());
+'''), ('    static boolean mightBeLoaded(', '''    static final java.util.Map<BlockPos, String> WRITTEN = new java.util.HashMap<>();
+    static void underLiquid(ServerLevel level) {
+        int surface = 0, below = 0;
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        for (var e : WRITTEN.entrySet()) {
+            BlockPos p = e.getKey();
+            if (!(loadedChunkOrNull(level, p.getX() >> 4, p.getZ() >> 4) instanceof LevelChunk chunk)) continue;
+            if (chunk.getFluidState(p).isEmpty() && chunk.getFluidState(p.above()).isEmpty()) continue;
+            boolean top = p.getY() >= SmoothSlopesAttachments.heightsOf(chunk).ground(p.getX() & 15, p.getZ() & 15) - 2;
+            if (top) { surface++; lines.add(p.toShortString() + " " + e.getValue()); } else below++;
+        }
+        System.out.println("UNDERLIQUID written=" + WRITTEN.size() + " surface=" + surface + " caves=" + below + " " + lines.stream().limit(40).toList());
+    }
+
+    static boolean mightBeLoaded('''))
+sub('SmoothSlopesListener.java', ('        if (++seen % 400 == 0) {\n', '''        if (++seen % 400 == 0) {
+            if (seen % 2000 == 0) ChunkSmoothing.underLiquid(measured);
 '''))
