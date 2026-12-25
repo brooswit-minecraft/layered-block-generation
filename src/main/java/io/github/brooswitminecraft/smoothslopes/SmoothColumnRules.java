@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 
 import io.github.brooswitminecraft.layeredslopes.LayerMath;
@@ -38,35 +39,27 @@ public final class SmoothColumnRules {
         private static final Plan UNCHANGED = new Plan(Outcome.UNCHANGED, 0);
     }
 
-    /** A grass-to-dirt conversion is only justified by the exact rise that scheduled it. */
-    static <T> ColumnSweep.StepOutcome resumeGrassConversion(boolean sourceMatches, T expectedCover, T actualCover,
-            TickWriteBudget budget, java.util.function.BooleanSupplier ready, Runnable write) {
-        if (!sourceMatches || expectedCover == null || !expectedCover.equals(actualCover)) {
-            return ColumnSweep.StepOutcome.ADVANCE;
-        }
-        return tryConversion(budget, ready, write);
-    }
-
-    /** Revalidate before charging or retrying a deferred second write. */
-    static ColumnSweep.StepOutcome resumeConversion(boolean sourceMatches, boolean snow,
-            java.util.function.BooleanSupplier wetAbove, TickWriteBudget budget,
-            java.util.function.BooleanSupplier ready, Runnable write) {
-        if (!sourceMatches || (snow && wetAbove.getAsBoolean())) {
-            return ColumnSweep.StepOutcome.ADVANCE;
-        }
-        return tryConversion(budget, ready, write);
-    }
-
-    private static ColumnSweep.StepOutcome tryConversion(TickWriteBudget budget,
-            java.util.function.BooleanSupplier ready, Runnable write) {
-        if (!budget.canAfford(1) || !budget.timeRemains(System.nanoTime())) {
+    /**
+     * Raises a column whose ground changes under the new layer: both writes now, or neither.
+     * A layer over ground that still waits for its own write must never be left for later, because a
+     * save, a stop or somebody's shovel could then come between the two.
+     *
+     * @param stillFits whether both blocks are what the first write left; if not, the second is dropped
+     */
+    static ColumnSweep.StepOutcome raiseAndConvert(TickWriteBudget budget, BooleanSupplier ready,
+            Runnable raise, BooleanSupplier stillFits, Runnable convert) {
+        if (!budget.canAfford(2) || !budget.timeRemains(System.nanoTime())) {
             return ColumnSweep.StepOutcome.ABORT;
         }
         if (!ready.getAsBoolean()) {
             return ColumnSweep.StepOutcome.DEFER;
         }
-        write.run();
+        raise.run();
         budget.consume(1);
+        if (stillFits.getAsBoolean()) {
+            convert.run();
+            budget.consume(1);
+        }
         return ColumnSweep.StepOutcome.ADVANCE;
     }
 

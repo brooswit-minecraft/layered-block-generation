@@ -73,6 +73,12 @@ them, so a 1:5 or 1:10 hill becomes one even slope of sixteenths.
   chunk saves the first time it loads, never from ground this mod already
   changed. So the result doesn't depend on the order chunks load in, or on a
   restart. A chunk waits for its eight neighbours and never loads one itself.
+- **Streams:** a new stream is only a spring until its chunk starts ticking, so
+  the ground it is about to cover looks dry at first. A new chunk's surface
+  therefore waits while liquid at its height or above still flows in it or in a
+  loaded neighbour, for ten seconds at most. Other chunks go on meanwhile, and
+  dry land doesn't wait. Water that arrives later than that, or from further
+  away, can still end up on ground that was already smoothed.
 - **Beside chunks from an older version:** their natural heights were never
   saved, so they are measured once from the blocks that are there and those
   blocks aren't changed. The first new chunk beside old land can show a slightly
@@ -172,10 +178,18 @@ are confirmed to have actually run and passed):
   already existed is left alone, as is ground under a plant or water.
 - `GentleSlopeGameTests`: generated 1:5 and 1:10 hills have no step over a
   quarter and an eighth of a block in their real collision shapes and a cliff
-  stays a cliff; short grass goes only where the ground moves; ground a player
-  built on stays; a restart resumes unfinished surfaces only; and two chunks
+  stays a cliff; short grass goes only where the ground moves; grass and thin
+  snow are raised together with their ground or not at all, and what a player
+  does to a column before or after stays; a restart resumes unfinished surfaces
+  only, and a stop at any point ends like a run nobody stopped; and two chunks
   meet the same way whichever comes first, with an unloaded neighbour waited for
   and never loaded.
+- `StreamEdgeGameTests`: real water runs down a hill in a new chunk, and all the
+  ground it ends up covering stays as it generated while the rest comes out like
+  the same hill without water; the same when the server stops halfway and the
+  chunk comes back from disk; liquid that never comes to rest holds a chunk for
+  ten seconds and no longer, and dry land isn't held; and springs in caves,
+  liquid at rest and unloaded neighbours hold nothing.
 
 Exact-release FreeTerraForged acceptance (`ci.yml`'s `freeterraforged-acceptance`
 job, `tools/freeterraforged-acceptance/ftf_acceptance.py`): FreeTerraForged
