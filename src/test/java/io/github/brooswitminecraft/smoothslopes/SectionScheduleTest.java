@@ -41,6 +41,58 @@ class SectionScheduleTest {
         assertTrue(work.isEmpty());
     }
 
+    @Test void unfinishedEqualPrioritySectionCompletesBeforeOtherBackgroundWork() {
+        SectionSchedule work = new SectionSchedule();
+        var first = section(12,2,6);
+        var second = section(0,0,0);
+        work.add(first); work.add(second);
+        assertEquals(first, work.poll());
+        work.add(first); // unfinished at tick end
+        assertEquals(first, work.poll());
+        work.finish(first);
+        assertEquals(second, work.poll());
+        work.finish(second);
+        assertTrue(work.isEmpty());
+    }
+
+    @Test void repeatedlyBlockedBackgroundSectionsYieldEqualPriorityOrder() {
+        SectionSchedule work = new SectionSchedule();
+        for (int i = 0; i < 80; i++) work.add(section(i,0,0));
+        var ready = section(80,0,0);
+        work.add(ready);
+        boolean reached = false;
+        for (int tick = 0; tick < 8 && !reached; tick++) {
+            work.advance(tick);
+            for (int n = 0; n < 16; n++) {
+                var selected = work.poll();
+                if (selected == null) break;
+                if (selected.equals(ready)) {
+                    reached = true;
+                    work.finish(selected);
+                    break;
+                }
+                work.retryAt(selected, tick + 4);
+            }
+        }
+        assertTrue(reached, "80 repeatedly blocked peers must not monopolize the 16-per-tick drain");
+    }
+
+    @Test void retryDoesNotWaitBehindFreshBacklogButCannotMonopolizeIt() {
+        SectionSchedule work = new SectionSchedule();
+        for (int i = 0; i < 12; i++) {
+            var retry = section(i,0,0);
+            work.add(retry);
+            assertEquals(retry, work.poll());
+            work.retryAt(retry, 4);
+        }
+        for (int i = 100; i < 300; i++) work.add(section(i,0,0));
+        work.advance(4);
+        for (int i = 0; i < 8; i++) assertTrue(work.poll().x() < 12);
+        assertEquals(section(100,0,0), work.poll(), "fresh work retains half the budget");
+        work.advance(5);
+        assertTrue(work.poll().x() < 12, "remaining due retry runs next tick, not after 200 fresh sections");
+    }
+
     @Test void blockedNearSectionsYieldAndRecoverPriorityWhenReady() {
         SectionSchedule work = new SectionSchedule();
         var near = section(0,0,0);

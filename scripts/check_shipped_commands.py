@@ -10,6 +10,7 @@
 Usage: python3 scripts/check_shipped_commands.py <mod jar> --qa-fixture <jar> --layered-blocks <jar>
 """
 import argparse
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -23,18 +24,43 @@ FIRST_AREA = "2000 2000 2127 2127"
 SECOND_AREA = "4000 4000 4127 4127"
 
 
-def waiting(server):
-    return int(server.run("smoothslopes debug status", STATUS).group(2))
+DEFERRED = re.compile(r"Deferred (floor|ceiling) transition at (-?\d+) (-?\d+) (-?\d+): neighbouring chunk not ready \((.*)\)")
+APPLIED = re.compile(r"Applied deferred (floor|ceiling) write \(transition at (-?\d+) (-?\d+) (-?\d+)\) to ")
 
 
-def wait_until(server, what, done, seconds=240):
+def held_ready_transitions(log_text):
+    """Only holds artificially delaying fully-ready source/neighbour chunks in our second area."""
+    found = set()
+    for match in DEFERRED.finditer(log_text):
+        kind, x, y, z, detail = match.groups()
+        x, y, z = map(int, (x, y, z))
+        if not (4000 <= x <= 4127 and 4000 <= z <= 4127):
+            continue
+        if "held by the QA fixture" in detail and not any(
+                unavailable in detail for unavailable in ("not loaded", "generation FULL no", "ticket FULL no")):
+            found.add((kind, str(x), str(y), str(z)))
+    return found
+
+
+def landed_transitions(log_text):
+    return {match.groups() for match in APPLIED.finditer(log_text)}
+
+
+def debug_log(root):
+    path = root / "logs" / "debug.log"
+    return path.read_text(errors="replace") if path.exists() else ""
+
+
+def wait_until(server, what, measure, done, seconds=240):
     deadline = time.monotonic() + seconds
     while True:
-        count = waiting(server)
-        if done(count):
-            return count
+        # A real command also guarantees the test server is still responding.
+        server.run("smoothslopes debug status", STATUS)
+        result = measure()
+        if done(result):
+            return result
         if time.monotonic() > deadline:
-            raise RuntimeError(f"Not within {seconds} seconds: {what} (waiting writes: {count})")
+            raise RuntimeError(f"Not within {seconds} seconds: {what} (matching writes: {len(result)})")
         time.sleep(3)
 
 
@@ -68,10 +94,17 @@ def main():
         with neoforge.Server(root) as server:
             server.run("smoothslopes debug hold all", r"Holding every chunk")
             server.run(f"forceload add {SECOND_AREA}", r"[Mm]arked \d+ chunks", 120)
-            held = wait_until(server, "a hold makes underground writes wait", lambda count: count >= 20)
+            held = wait_until(server, "a hold makes fully ready underground writes wait",
+                              lambda: held_ready_transitions(debug_log(root)), lambda cohort: len(cohort) >= 20)
+            before_release = debug_log(root)
+            if held & landed_transitions(before_release):
+                raise RuntimeError("A held ready write landed before release")
             server.run("smoothslopes debug release", r"Released the hold on every chunk")
-            left = wait_until(server, "ending the hold lets writes through", lambda count: count < held // 2)
-        print(f"Verified: {held} underground writes waited during the hold, {left} after it ended", flush=True)
+            landed = wait_until(server, "ending the hold lets those same writes land",
+                                lambda: held & landed_transitions(debug_log(root)[len(before_release):]),
+                                lambda cohort: len(cohort) > len(held) // 2)
+        print(f"Verified: {len(held)} fully-ready underground writes waited during the hold, "
+              f"{len(landed)} of those same writes landed after it ended", flush=True)
 
 
 if __name__ == "__main__":

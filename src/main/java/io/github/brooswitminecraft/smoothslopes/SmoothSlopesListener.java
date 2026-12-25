@@ -60,7 +60,7 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
  */
 public final class SmoothSlopesListener {
     /** How many ready sections {@link #onLevelTick} visits per level per tick. */
-    static final int MAX_CHUNKS_PER_TICK = 16;
+    static final int MAX_CHUNKS_PER_TICK = SectionSchedule.MAX_VISITS;
     /**
      * How many queued positions {@link #onLevelTick} even inspects (an active-queue poll plus a
      * readiness check) per level per tick, separate from {@link #MAX_CHUNKS_PER_TICK}. Without
@@ -114,12 +114,15 @@ public final class SmoothSlopesListener {
             ChunkPos pos = new ChunkPos(section.x(), section.z());
             if (!ChunkSmoothing.mightBeLoaded(serverLevel, pos.x, pos.z)) {
                 deferred.computeIfAbsent(pos, ignored -> ConcurrentHashMap.newKeySet()).add(section);
+                queue.finish(section);
                 continue;
             }
             processed++;
             ChunkSmoothing.SectionResult result = ChunkSmoothing.smoothSection(serverLevel, section);
             boolean budgetLeft = budget.canAfford(1) && budget.timeRemains(System.nanoTime());
-            if (result == ChunkSmoothing.SectionResult.BLOCKED && budgetLeft) {
+            if (result == ChunkSmoothing.SectionResult.DONE) {
+                queue.finish(section);
+            } else if (result == ChunkSmoothing.SectionResult.BLOCKED && budgetLeft) {
                 queue.retryAt(section, tick + 4);
             } else if (result != ChunkSmoothing.SectionResult.DONE) {
                 later.add(section);

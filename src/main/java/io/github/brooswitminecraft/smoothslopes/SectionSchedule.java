@@ -15,14 +15,20 @@ final class SectionSchedule {
             return dx * dx + dy * dy + dz * dz;
         }
     }
-    private record Entry(Section section, long sequence, long distance) {}
+    private record Entry(Section section, long sequence, long distance, boolean retry) {}
     private record Retry(Section section, long tick) {}
     private final Map<Section, Entry> active = new HashMap<>();
+    private final Map<Section, Long> orders = new HashMap<>();
     private final java.util.Set<Section> waiting = new java.util.HashSet<>();
     private final PriorityQueue<Retry> retries = new PriorityQueue<>(
             java.util.Comparator.comparingLong(Retry::tick));
-    private final PriorityQueue<Entry> heap = new PriorityQueue<>(
-            java.util.Comparator.comparingLong(Entry::distance).thenComparingLong(Entry::sequence));
+    private static final java.util.Comparator<Entry> PRIORITY =
+            java.util.Comparator.comparingLong(Entry::distance).thenComparingLong(Entry::sequence);
+    private final PriorityQueue<Entry> heap = new PriorityQueue<>(PRIORITY);
+    private final PriorityQueue<Entry> readyRetries = new PriorityQueue<>(PRIORITY);
+    // Let ready retries take half the normal 16-visit slice at most while other work exists.
+    static final int MAX_VISITS = 16;
+    private int retriesVisited;
     private List<Section> players = List.of();
     private long sequence;
 
@@ -37,36 +43,54 @@ final class SectionSchedule {
         List<Entry> entries = new ArrayList<>(active.values());
         active.clear();
         heap.clear();
-        for (Entry old : entries) insert(old.section, old.sequence);
+        readyRetries.clear();
+        for (Entry old : entries) insert(old.section, old.sequence, old.retry);
     }
 
-    private void insert(Section section, long order) {
+    private void insert(Section section, long order, boolean retry) {
         long distance = players.stream().mapToLong(section::distanceSquared).min().orElse(0);
-        Entry entry = new Entry(section, order, distance);
+        Entry entry = new Entry(section, order, distance, retry);
         active.put(section, entry);
-        heap.add(entry);
+        (retry ? readyRetries : heap).add(entry);
     }
 
     void add(Section section) {
-        if (!active.containsKey(section) && !waiting.contains(section)) insert(section, sequence++);
+        if (!active.containsKey(section) && !waiting.contains(section))
+            insert(section, orders.computeIfAbsent(section, ignored -> sequence++), false);
     }
+
+    /** This section completed or was parked until its entire chunk reloads. */
+    void finish(Section section) { orders.remove(section); }
 
     /** A dependency-blocked near section stays pending without monopolizing ready work. */
     void retryAt(Section section, long tick) {
-        if (!active.containsKey(section) && waiting.add(section)) retries.add(new Retry(section, tick));
+        if (!active.containsKey(section) && waiting.add(section)) {
+            // A blocked section must not indefinitely reclaim the oldest place among its
+            // equal-distance peers. Keep spatial priority but yield tie order on retries.
+            orders.remove(section);
+            retries.add(new Retry(section, tick));
+        }
     }
 
     void advance(long tick) {
+        retriesVisited = 0;
         while (!retries.isEmpty() && retries.peek().tick <= tick) {
             Section section = retries.remove().section;
             waiting.remove(section);
-            add(section);
+            insert(section, orders.computeIfAbsent(section, ignored -> sequence++), true);
         }
     }
 
     Section poll() {
-        Entry entry = heap.poll();
+        Entry retry = readyRetries.peek(), fresh = heap.peek();
+        // Prefer spatially-near retries, but never let a mass of still-blocked dependencies
+        // consume every visit. Fresh nearby work still wins over a more distant retry.
+        boolean takeRetry = retry != null && (fresh == null
+                || (retriesVisited < MAX_VISITS / 2
+                    && retry.distance <= fresh.distance));
+        Entry entry = takeRetry ? readyRetries.poll() : heap.poll();
         if (entry == null) return null;
+        if (takeRetry) retriesVisited++;
         active.remove(entry.section);
         return entry.section;
     }
