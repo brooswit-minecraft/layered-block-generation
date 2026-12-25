@@ -13,8 +13,11 @@ import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
 import io.github.brooswitminecraft.smoothslopes.UndergroundTransitionScan.Transition;
 
 import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.shorts.ShortList;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.ServerLevel;
@@ -27,12 +30,15 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.ticks.LevelChunkTicks;
 
 /**
  * MINECRAFT-619: runs once per newly generated chunk -- in every dimension, tagged or not, see
@@ -222,6 +228,8 @@ public final class ChunkSmoothing {
         final NaturalHeights[] around = new NaturalHeights[9];
         /** Sections holding natural surface that has not been smoothed yet. */
         final java.util.Set<Integer> surfaceSections = new java.util.HashSet<>();
+        final int lowestSurface;
+        final LiquidWait liquids = new LiquidWait();
         /** Loaded from a save with only its surface left to do; its sections were queued for that alone. */
         final boolean resumed;
         double[] targets;
@@ -233,9 +241,12 @@ public final class ChunkSmoothing {
             structures = initial.structures;
             highestSurface = java.util.Arrays.stream(natural).flatMapToInt(java.util.Arrays::stream)
                     .max().orElse(Integer.MIN_VALUE);
+            int lowest = Integer.MAX_VALUE;
             for (int dx = 1; dx <= 16; dx++) for (int dz = 1; dz <= 16; dz++) {
                 surfaceSections.add(natural[dx][dz] - 1 >> 4);
+                lowest = Math.min(lowest, natural[dx][dz]);
             }
+            lowestSurface = lowest;
         }
     }
 
@@ -482,6 +493,50 @@ public final class ChunkSmoothing {
         return true;
     }
 
+    /**
+     * Whether liquid in this chunk or one of the eight around it still has a step to make that could
+     * reach ground at {@code lowest} or higher. Liquid never climbs, so springs in the caves below
+     * don't count. A neighbour that is not loaded is neither asked for nor waited for here.
+     */
+    static boolean liquidMoves(LoadedChunks chunks, ChunkPos pos, int lowest) {
+        for (int i = 0; i < 9; i++) {
+            ChunkAccess chunk = chunks.orNull(pos.x + i / 3 - 1, pos.z + i % 3 - 1);
+            if (chunk != null && (liquidQueued(chunk, lowest) || liquidNotStarted(chunk, lowest))) return true;
+        }
+        return false;
+    }
+
+    private static boolean liquidQueued(ChunkAccess chunk, int lowest) {
+        if (!(chunk.getFluidTicks() instanceof LevelChunkTicks<Fluid> ticks) || ticks.count() == 0) return false;
+        if (ticks.getAll().anyMatch(tick -> tick.pos().getY() >= lowest)) return true;
+        // Those of a chunk that hasn't ticked since it was generated or loaded are only listed as they are saved.
+        if (ticks.getAll().count() == ticks.count()) return false;
+        for (Tag tick : ticks.save(0, fluid -> "")) {
+            if (((CompoundTag) tick).getInt("y") >= lowest) return true;
+        }
+        return false;
+    }
+
+    /** Liquid that generated next to an opening: the game gives it its first push when the chunk starts ticking. */
+    private static boolean liquidNotStarted(ChunkAccess chunk, int lowest) {
+        ShortList[] sections = chunk.getPostProcessing();
+        for (int i = 0; i < sections.length; i++) {
+            int sectionY = chunk.getSectionYFromSectionIndex(i);
+            if (sections[i] == null || sectionY * 16 + 15 < lowest) continue;
+            for (short packed : sections[i]) {
+                BlockPos at = ProtoChunk.unpackOffsetCoordinates(packed, sectionY, chunk.getPos());
+                if (at.getY() >= lowest && !chunk.getFluidState(at).isEmpty()) return true;
+            }
+        }
+        return false;
+    }
+
+    /** This chunk's work is parked until it loads again. */
+    static void parked(ServerLevel level, ChunkPos pos) {
+        ChunkPlan plan = CHUNK_PROGRESS.getOrDefault(level, Map.of()).get(pos);
+        if (plan != null) plan.liquids.startOver();
+    }
+
     enum SectionResult { DONE, PROGRESS, BLOCKED, SURFACE_FINISHED }
 
     /** Smooth one natural 16x16x16 source section; its progress survives ticks and chunk reloads. */
@@ -655,10 +710,15 @@ public final class ChunkSmoothing {
         // loadedChunkOrNull already confirmed this is a LevelChunk (never any other ChunkAccess subtype).
         LevelChunk chunk = (LevelChunk) ownChunk;
         TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
-        if (progress.plan != null && progress.plan.targets == null
-                && progress.plan.surfaceSections.contains(progress.sectionMinY >> 4)) {
-            if (!tickBudget.readTimeRemains(System.nanoTime())) return true; // enough reading for this tick; first in line next tick
-            if (!surfaceTargets(level, (x, z) -> loadedChunkOrNull(level, x, z), pos, progress.plan)) return false;
+        if (progress.plan != null && progress.plan.surfaceSections.contains(progress.sectionMinY >> 4)) {
+            ChunkPlan plan = progress.plan;
+            LoadedChunks loaded = (x, z) -> loadedChunkOrNull(level, x, z);
+            if (plan.targets == null) {
+                if (!tickBudget.readTimeRemains(System.nanoTime())) return true; // enough reading for this tick; first in line next tick
+                if (!surfaceTargets(level, loaded, pos, plan)) return false;
+            }
+            // Ground a stream is about to cover still looks dry. Only this surface waits, and not for long.
+            if (plan.liquids.holds(level.getGameTime(), () -> liquidMoves(loaded, pos, plan.lowestSurface))) return false;
         }
         int step = 0;
         for (; step < CHUNK_STEP_BUDGET && !progress.done() && (!surfaceOnly || !progress.surfaceDone()); step++) {
