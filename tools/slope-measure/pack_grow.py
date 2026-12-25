@@ -11,7 +11,7 @@ Path('scripts/check_patched.py').write_text(s)
 sys.path.insert(0, 'scripts')
 import check_patched as c
 whole = c.surface
-for n, (x, z) in enumerate(((320, 320), (-640, 320), (320, -640), (-640, -640))):
+for n, (x, z) in enumerate(((320, 320), (-640, 320))):
     x1, z1 = x + 159, z + 159
     c.AREA = f"{x} {z} {x1} {z1}"
     c.CORNERS = tuple(f"{i} 100 {j}" for i in (x, x + 80, x1) for j in (z, z + 80, z1))
@@ -27,3 +27,7 @@ for n, (x, z) in enumerate(((320, 320), (-640, 320), (320, -640), (-640, -640)))
         print(f"PATCH {n} writes that got wet: {len(wet)}")
         for l in wet: print("  ", l[l.index("WETNOW"):][:900])
         for l in [l for l in lines if "SLOPESTAT" in l or "SCANSTAT" in l]: print("  ", l[l.index("STAT") - 5:])
+        if n == 0:
+            shown = 0
+            for i, l in enumerate(log.read_text(errors="replace").splitlines()):
+                if shown < 60 and ("STAT" in l and not "SLOPE" in l or "Exception" in l or "smoothslopes" in l and "at " in l): print("   LOG", i, l[:260]); shown += 1

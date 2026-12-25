@@ -26,6 +26,7 @@ sub('SmoothSlopesListener.java',
     static long asked;
     private static void onLevelTickReal('''),
     ('+ " loadms " + stats(LOADS));\n', '''+ " loadms " + stats(LOADS));
+            try {
             long queued = 0; int most = 0; int crowded = 0;
             for (ChunkPos p : ChunkSmoothing.LOADED.keySet()) {
                 var c = ChunkSmoothing.loadedChunkOrNull(measured, p.x, p.z);
@@ -35,4 +36,5 @@ sub('SmoothSlopesListener.java',
             }
             System.out.println("SCANSTAT ticks=" + seen + " asked=" + asked + " scanms " + stats(SCANS) + " queued now=" + queued + " most in a chunk=" + most + " chunks over 256=" + crowded);
             asked = 0;
+            } catch (Throwable e) { System.out.println("SCANSTAT failed " + e + " " + java.util.Arrays.stream(e.getStackTrace()).limit(6).toList()); }
 '''))
