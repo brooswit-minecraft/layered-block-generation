@@ -24,6 +24,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -300,7 +301,7 @@ public final class ChunkSmoothing {
         // Keep the intended state, not a readback that could already be another mod's replacement.
         // None of this survives a restart; NaturalHeights.halfRaised does, and step 0 fills these
         // in again from it.
-        final BlockState[] expectedGrassCover = new BlockState[CHUNK_COLUMNS];
+        final BlockState[] expectedCover = new BlockState[CHUNK_COLUMNS];
 
         // Only without a plan (CoinstalledGameTests), where no neighbouring chunk is known.
         private double[] loneTargets;
@@ -820,16 +821,19 @@ public final class ChunkSmoothing {
                 // (nothing written) rather than overwriting or deferring again -- the plan step 0
                 // made for THIS state no longer applies to whatever is there now.
                 boolean snow = progress.surfaceSecondWriteIsSnow[col];
-                boolean sourceMatches = chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col]);
+                // An edit in between ends the raise (NaturalHeights.markEdited), also one that put the
+                // same block back.
+                NaturalHeights heights = SmoothSlopesAttachments.heightsOf(chunk);
+                boolean sourceMatches = (heights == null || heights.halfRaised(dx, dz))
+                        && chunk.getBlockState(top).equals(progress.surfaceExpectedTopState[col]);
                 ColumnSweep.StepOutcome converted;
                 if (!snow) {
-                    converted = SmoothColumnRules.resumeGrassConversion(sourceMatches, progress.expectedGrassCover[col],
+                    converted = SmoothColumnRules.resumeGrassConversion(sourceMatches, progress.expectedCover[col],
                             chunk.getBlockState(top.above()), tickBudget,
                             () -> borderNeighboursReady(level, pos, dx, dz),
                             () -> setViaChunk(level, chunk, top, Blocks.DIRT.defaultBlockState()));
                 } else {
-                    // Snowfall may have changed the layer's own height; anything else there is not ours.
-                    boolean layerStands = chunk.getBlockState(top.above()).is(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get());
+                    boolean layerStands = chunk.getBlockState(top.above()).equals(progress.expectedCover[col]);
                     converted = SmoothColumnRules.resumeConversion(
                             sourceMatches && layerStands, snow,
                             () -> !chunk.getFluidState(top.above()).isEmpty(), tickBudget,
@@ -837,7 +841,7 @@ public final class ChunkSmoothing {
                             () -> setViaChunk(level, chunk, top,
                                     partial(LayeredSlopesMod.LAYERED_SNOW_BLOCK.get(), LayerMath.MAX_LAYERS, Anchor.FLOOR)));
                 }
-                if (converted == ColumnSweep.StepOutcome.ADVANCE) noteHalfRaised(chunk, dx, dz, false);
+                if (converted == ColumnSweep.StepOutcome.ADVANCE) endHalfRaise(chunk, dx, dz);
                 return converted;
             }
 
@@ -846,8 +850,8 @@ public final class ChunkSmoothing {
             }
             NaturalHeights saved = SmoothSlopesAttachments.heightsOf(chunk);
             boolean halfRaised = saved != null && saved.halfRaised(dx, dz);
-            if (saved != null && saved.edited(dx, dz) && !halfRaised) {
-                return ColumnSweep.StepOutcome.ADVANCE; // built or dug on before its turn came
+            if (saved != null && saved.edited(dx, dz)) {
+                return ColumnSweep.StepOutcome.ADVANCE; // built or dug on before its turn came, or between its two writes
             }
             double target = progress.target(dx, dz);
             BlockPos top = new BlockPos(x, surface - 1, z);
@@ -876,8 +880,11 @@ public final class ChunkSmoothing {
             if (halfRaised) {
                 // The server stopped between this column's two writes. The heights and so the plan are
                 // the same as then; only the second write is left, and step 1 checks both blocks for it.
-                if (converts) expectConversion(progress, col, topState, partial(layered, plan.layers(), Anchor.FLOOR), plan);
-                else noteHalfRaised(chunk, dx, dz, false); // the ground under the layer was replaced since
+                if (converts && convertedGround(topState) == saved.halfRaisedGround(dx, dz)) {
+                    expectConversion(progress, col, topState, partial(layered, plan.layers(), Anchor.FLOOR), plan);
+                } else {
+                    endHalfRaise(chunk, dx, dz); // the ground under the layer is not the one it was written over
+                }
                 return ColumnSweep.StepOutcome.ADVANCE;
             }
             if (SmoothColumnRules.layerBlocked(plan.outcome(), top.getY(), surface, minY, maxY,
@@ -907,7 +914,11 @@ public final class ChunkSmoothing {
             }
             if (converts) {
                 expectConversion(progress, col, topState, rise, plan);
-                noteHalfRaised(chunk, dx, dz, true);
+                if (saved != null) {
+                    // Saved with the chunk's blocks, in the same tick as the write it speaks of, so the two never disagree on disk.
+                    saved.halfRaise(dx, dz, convertedGround(topState));
+                    chunk.setUnsaved(true);
+                }
             }
             return ColumnSweep.StepOutcome.ADVANCE;
         });
@@ -921,16 +932,21 @@ public final class ChunkSmoothing {
      */
     private static void expectConversion(ChunkProgress progress, int col, BlockState top, BlockState cover, SmoothColumnRules.Plan plan) {
         progress.surfaceSecondWriteIsSnow[col] = plan.outcome() == SmoothColumnRules.Outcome.RISE_WITH_SNOW_CONVERSION;
-        if (!progress.surfaceSecondWriteIsSnow[col]) progress.expectedGrassCover[col] = cover;
+        progress.expectedCover[col] = cover;
         progress.surfaceExpectedTopState[col] = top;
         progress.surfaceNeedsSecondWrite[col] = true; // ColumnSweep reads this right after step 0 returns, growing this lane from 1 to 2 steps
     }
 
-    /** Saved with the chunk's blocks, in the same tick as the write it speaks of, so the two never disagree on disk. */
-    private static void noteHalfRaised(LevelChunk chunk, int dx, int dz, boolean half) {
+    /** The exact ground a conversion replaces, in the three bits the chunk has for it. Snow and grass never mix: their layers differ. */
+    private static int convertedGround(BlockState top) {
+        if (top.is(Blocks.SNOW)) return top.getValue(SnowLayerBlock.LAYERS) - 1;
+        return top.is(Blocks.MYCELIUM) ? 1 : top.is(Blocks.PODZOL) ? 2 : 0;
+    }
+
+    private static void endHalfRaise(LevelChunk chunk, int dx, int dz) {
         NaturalHeights heights = SmoothSlopesAttachments.heightsOf(chunk);
-        if (heights != null && heights.halfRaised(dx, dz) != half) {
-            heights.setHalfRaised(dx, dz, half);
+        if (heights != null && heights.halfRaised(dx, dz)) {
+            heights.endHalfRaise(dx, dz);
             chunk.setUnsaved(true);
         }
     }

@@ -173,7 +173,9 @@ are confirmed to have actually run and passed):
 - `GentleSlopeGameTests`: generated 1:5 and 1:10 hills have no step over a
   quarter and an eighth of a block in their real collision shapes and a cliff
   stays a cliff; short grass goes only where the ground moves; ground a player
-  built on stays; a restart resumes unfinished surfaces only; and two chunks
+  built on stays, also between the two writes that raise grass or thin snow; a
+  restart resumes unfinished surfaces only, and a stop after any single write
+  ends like a run nobody stopped; and two chunks
   meet the same way whichever comes first, with an unloaded neighbour waited for
   and never loaded.
 

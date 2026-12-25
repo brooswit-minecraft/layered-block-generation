@@ -1,5 +1,6 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -42,19 +43,30 @@ class NaturalHeightsTest {
     void aHalfRaisedColumnIsSavedAndChangesNothingElse() {
         NaturalHeights heights = NaturalHeights.capture((x, z) -> 64, (x, z) -> 70, true);
         int[] before = heights.packed();
-        heights.setHalfRaised(4, 5, true);
-        heights.markEdited(4, 63, 5);
-        NaturalHeights again = new NaturalHeights(heights.packed(), true);
-        assertTrue(again.halfRaised(4, 5) && again.edited(4, 5), "both are remembered");
-        assertFalse(again.halfRaised(5, 4) || again.edited(5, 4));
-        assertEquals(64, again.ground(4, 5));
-        assertEquals(70, again.level(4, 5));
-        again.setHalfRaised(4, 5, false);
-        assertTrue(!again.halfRaised(4, 5) && again.edited(4, 5));
-        heights = new NaturalHeights(before, true);
-        heights.setHalfRaised(4, 5, true);
-        heights.setHalfRaised(4, 5, false);
-        org.junit.jupiter.api.Assertions.assertArrayEquals(before, heights.packed());
+        for (int ground = 0; ground < 8; ground++) {
+            heights.halfRaise(4, 5, ground);
+            NaturalHeights again = new NaturalHeights(heights.packed(), true);
+            assertTrue(again.halfRaised(4, 5) && !again.edited(4, 5));
+            assertEquals(ground, again.halfRaisedGround(4, 5));
+            assertFalse(again.halfRaised(5, 4));
+            assertEquals(64, again.ground(4, 5));
+            assertEquals(70, again.level(4, 5));
+        }
+        heights.endHalfRaise(4, 5);
+        assertArrayEquals(before, heights.packed());
+    }
+
+    @Test
+    void anEditEndsAHalfRaise() {
+        NaturalHeights heights = NaturalHeights.capture((x, z) -> 64, (x, z) -> 70, true);
+        heights.halfRaise(4, 5, 7);
+        assertFalse(heights.markEdited(4, 61, 5), "deep below");
+        assertTrue(heights.halfRaised(4, 5));
+        assertTrue(heights.markEdited(4, 64, 5), "the new layer itself");
+        assertTrue(heights.edited(4, 5) && !heights.halfRaised(4, 5));
+        assertEquals(0, heights.halfRaisedGround(4, 5));
+        assertEquals(64, heights.ground(4, 5));
+        assertEquals(70, heights.level(4, 5));
     }
 
     /** Both chunks beside an edge must see the same land, each from its own nine records. */

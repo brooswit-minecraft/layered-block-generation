@@ -20,6 +20,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -337,9 +338,12 @@ public final class GentleSlopeGameTests {
         helper.succeed();
     }
 
-    /** Whatever was built or dug at a half-raised column after the restart stays. */
+    /**
+     * Whatever somebody does at a half-raised column stays, before a restart, after it or without
+     * one. That includes the same block put back, and another height of the same snow.
+     */
     @GameTest(template = "flat_platform")
-    public static void aResumedColumnKeepsWhatWasBuiltOnItMeanwhile(GameTestHelper helper) {
+    public static void aHalfRaisedColumnKeepsWhatIsBuiltOnIt(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         ChunkPos pos = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
         LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
@@ -347,25 +351,44 @@ public final class GentleSlopeGameTests {
         int height = top.getY() + 1;
         IntBinaryOperator hollow = (dx, dz) -> dx == 8 && dz == 8 ? height : height + 1;
         BlockState air = Blocks.AIR.defaultBlockState();
-        BlockState built = Blocks.OBSIDIAN.defaultBlockState();
+        BlockState thinSnow = Blocks.SNOW.defaultBlockState();
         withoutSavedHeights(chunk, () -> {
-            for (BlockState ground : List.of(Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.SNOW.defaultBlockState())) {
-                for (BlockPos where : List.of(top, top.above())) for (BlockState edit : List.of(built, air)) {
-                    column(level, top, ground, air);
-                    SmoothSlopesAttachments.save(chunk, NaturalHeights.capture(hollow, hollow, true));
-                    writesUntil(level, chunk, columnProgress(chunk, top, hollow), 1);
-                    helper.assertTrue(level.getBlockState(top.above()).getBlock() instanceof LayeredBlock
-                            && level.getBlockState(top).equals(ground), "the server must stop between the two writes");
-                    saveAndReload(level, chunk, top.getY());
-                    level.setBlock(where, edit, 2 | 16);
-                    ChunkSmoothing.noteEdit(level, where);
-                    BlockState under = level.getBlockState(top);
-                    BlockState over = level.getBlockState(top.above());
-                    int spent = finish(level, chunk, columnProgress(chunk, top, hollow));
-                    helper.assertTrue(spent == 0 && level.getBlockState(top).equals(under) && level.getBlockState(top.above()).equals(over),
-                            edit + " at " + where + " over " + ground + " must stay, got " + level.getBlockState(top) + " under " + level.getBlockState(top.above()));
-                    helper.assertFalse(SmoothSlopesAttachments.heightsOf(chunk).halfRaised(8, 8), "and the column is finished");
+            for (BlockState ground : List.of(Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.MYCELIUM.defaultBlockState(),
+                    thinSnow, thinSnow.setValue(SnowLayerBlock.LAYERS, 3))) {
+                // Nobody touched it: the ground is converted, with and without a restart.
+                for (boolean restart : new boolean[] {false, true}) {
+                    var progress = halfRaise(helper, level, chunk, top, ground, hollow);
+                    if (restart) progress = restart(level, chunk, top, hollow);
+                    int spent = finish(level, chunk, progress);
+                    helper.assertTrue(spent == 1 && !level.getBlockState(top).equals(ground), "the ground must be converted: " + ground);
                 }
+                BlockState layer = level.getBlockState(top.above());
+                BlockState otherLayer = layer.setValue(LayeredBlock.LAYERS, layer.getValue(LayeredBlock.LAYERS) == 1 ? 2 : 1);
+                Map<BlockPos, List<BlockState>> edits = new HashMap<>();
+                edits.put(top, List.of(Blocks.OBSIDIAN.defaultBlockState(), air, ground, thinSnow,
+                        thinSnow.setValue(SnowLayerBlock.LAYERS, 5), Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.PODZOL.defaultBlockState()));
+                edits.put(top.above(), List.of(Blocks.OBSIDIAN.defaultBlockState(), air, layer, otherLayer));
+                edits.forEach((where, states) -> {
+                    for (BlockState edit : states) for (int when = 0; when < 3; when++) {
+                        boolean visible = !edit.equals(where.equals(top) ? ground : layer);
+                        // An edit nobody reports (a command, another mod) shows unless it put the very same block back.
+                        for (boolean told : visible ? new boolean[] {true, false} : new boolean[] {true}) {
+                            var progress = halfRaise(helper, level, chunk, top, ground, hollow);
+                            if (when == 2) progress = restart(level, chunk, top, hollow);
+                            level.setBlock(where, air, 2 | 16);
+                            level.setBlock(where, edit, 2 | 16);
+                            if (told) ChunkSmoothing.noteEdit(level, where);
+                            if (when == 1) progress = restart(level, chunk, top, hollow);
+                            BlockState under = level.getBlockState(top);
+                            BlockState over = level.getBlockState(top.above());
+                            int spent = finish(level, chunk, progress);
+                            helper.assertTrue(spent == 0 && level.getBlockState(top).equals(under) && level.getBlockState(top.above()).equals(over),
+                                    edit + " at " + where + " over " + ground + " must stay (case " + when + ", " + told + "), got "
+                                            + level.getBlockState(top) + " under " + level.getBlockState(top.above()));
+                            helper.assertFalse(SmoothSlopesAttachments.heightsOf(chunk).halfRaised(8, 8), "and the column is finished");
+                        }
+                    }
+                });
             }
         });
         column(level, top, air, air);
@@ -376,6 +399,22 @@ public final class GentleSlopeGameTests {
 
     private static BlockState ground(int dx) {
         return GROUNDS[dx % GROUNDS.length];
+    }
+
+    /** @return the run that has written the layer over {@code ground} and not yet converted the ground */
+    private static ChunkSmoothing.ChunkProgress halfRaise(GameTestHelper helper, ServerLevel level, LevelChunk chunk, BlockPos top, BlockState ground, IntBinaryOperator land) {
+        column(level, top, ground, Blocks.AIR.defaultBlockState());
+        SmoothSlopesAttachments.save(chunk, NaturalHeights.capture(land, land, true));
+        var progress = columnProgress(chunk, top, land);
+        writesUntil(level, chunk, progress, 1);
+        helper.assertTrue(level.getBlockState(top.above()).getBlock() instanceof LayeredBlock && level.getBlockState(top).equals(ground),
+                "there must be a stop between the two writes");
+        return progress;
+    }
+
+    private static ChunkSmoothing.ChunkProgress restart(ServerLevel level, LevelChunk chunk, BlockPos top, IntBinaryOperator land) {
+        saveAndReload(level, chunk, top.getY());
+        return columnProgress(chunk, top, land);
     }
 
     private static void mixedStrip(ServerLevel level, LevelChunk chunk, IntBinaryOperator land, int base) {
