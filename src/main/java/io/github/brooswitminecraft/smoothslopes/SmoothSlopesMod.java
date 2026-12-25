@@ -9,6 +9,7 @@ import com.mojang.logging.LogUtils;
 
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -32,9 +33,12 @@ public class SmoothSlopesMod {
 
     public SmoothSlopesMod(IEventBus modEventBus, ModContainer modContainer) {
         EarlyPerWorldLegacyMigration.migrateAll(Path.of("."), LOGGER);
+        SmoothSlopesAttachments.register(modEventBus);
         modContainer.registerConfig(ModConfig.Type.SERVER, SmoothSlopesConfig.SPEC);
         NeoForge.EVENT_BUS.addListener(SmoothSlopesMod::onServerAboutToStart);
         NeoForge.EVENT_BUS.addListener(SmoothSlopesListener::onChunkLoad);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, SmoothSlopesListener::onBlockPlaced);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, SmoothSlopesListener::onBlockBroken);
         NeoForge.EVENT_BUS.addListener(SmoothSlopesListener::onLevelTick);
         NeoForge.EVENT_BUS.addListener(SmoothSlopesListener::onLevelUnload);
         LOGGER.info("Smooth Slopes loaded");
