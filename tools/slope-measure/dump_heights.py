@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Measurement only. Boots a real server, generates fixed areas, prints every column's height to the log."""
+import base64, re, struct, sys, time, zlib
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent)); sys.path.insert(0, str(Path(__file__).parents[1] / 'freeterraforged-acceptance'))
+import ftf_acceptance as ftf
+import region_heights
+
+SITES = [(0, 0), (160, 0), (0, 200), (-190, 120)]  # chunk positions, 12 x 12 chunks each
+SIZE = 12
+
+
+def main():
+    repo = Path(sys.argv[1]).resolve(); land = sys.argv[2]; smoothing = sys.argv[3] == 'on'; settle = int(sys.argv[4])
+    level = f"slopes-{land}"; game = repo / 'run'
+    ftf.SEED = 0 if land == 'vanilla' else ftf.SEED
+    ftf.write_server_properties(game, 25580, 25590, level, smoothing)
+    if land == 'vanilla':  # plain game: leave FreeTerraForged off the classpath
+        real = ftf.subprocess.Popen
+        ftf.subprocess.Popen = lambda args, **kw: real(['runServer' if a == 'runFtfAcceptanceServer' else a for a in args], **kw)
+    if land == 'ftf':
+        ftf.seed_datapack(game, level, Path(sys.argv[5]).resolve())
+    process, log = ftf.run_server(repo, Path(f'{level}.log').resolve())
+    cmd = lambda *c: ftf.rcon('127.0.0.1', 25590, ftf.RCON_PASSWORD, *c)
+    try:
+        for cx, cz in SITES:
+            print(cmd(f"forceload add {cx*16} {cz*16} {(cx+SIZE-1)*16} {(cz+SIZE-1)*16}")[0], flush=True)
+        for _ in range(settle // 20):
+            time.sleep(20); print(cmd("tick query")[0].replace('\n', ' '), flush=True)
+        print(cmd("save-all flush")[0], flush=True)
+        time.sleep(5)
+    finally:
+        ftf.stop_server(process, log, 25590)
+    region = game / level / 'region'
+    for n, (cx, cz) in enumerate(SITES):
+        heights = [[0] * (SIZE * 16) for _ in range(SIZE * 16)]; cover = [bytearray(SIZE * 16) for _ in range(SIZE * 16)]
+        missing = 0
+        for a in range(SIZE):
+            for b in range(SIZE):
+                cols = region_heights.columns(region, cx + a, cz + b)
+                if cols is None: missing += 1; continue
+                for i, (h, c) in enumerate(cols):
+                    heights[a * 16 + i % 16][b * 16 + i // 16] = h; cover[a * 16 + i % 16][b * 16 + i // 16] = c
+        flat = [h for row in heights for h in row]
+        delta = [flat[0]] + [flat[i] - flat[i - 1] for i in range(1, len(flat))]
+        raw = struct.pack('<%di' % len(delta), *delta)
+        raw = b''.join(raw[k::4] for k in range(4)) + b''.join(bytes(c) for c in cover)
+        text = base64.b85encode(zlib.compress(raw, 9)).decode()
+        print(f"SITE {land} {n} missing={missing} parts={(len(text) + 3999) // 4000}")
+        for i in range(0, len(text), 4000):
+            print(f"DATA {land} {n} {i // 4000} {text[i:i + 4000]}")
+
+
+if __name__ == '__main__':
+    main()

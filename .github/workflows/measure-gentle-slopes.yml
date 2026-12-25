@@ -1,0 +1,27 @@
+name: Measure gentle slopes
+# Measurement branch only, never merged.
+on:
+  push:
+    branches: [measure-gentle-slopes]
+permissions:
+  contents: read
+jobs:
+  heights:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        land: [vanilla, ftf]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - if: matrix.land == 'ftf'
+        run: ./gradlew runFtfPresetData --no-daemon
+      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} off 80 build/ftf-preset-data/freeterraforged_default_preset
+      - if: failure()
+        run: tail -n 80 slopes-*.log
