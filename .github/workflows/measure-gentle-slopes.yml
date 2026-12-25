@@ -18,6 +18,19 @@ jobs:
           set -o pipefail
           ./gradlew runGameTestServer --no-daemon 2>&1 | tee gametest.log | grep -v "^$" | tail -n 150
           python3 scripts/check_gametest_count.py gametest.log
+  nowait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: "21", cache: gradle}
+      - run: |
+          f=src/main/java/io/github/brooswitminecraft/smoothslopes/ChunkSmoothing.java
+          grep -c "if (plan.liquids.holds(" $f
+          sed -i '/if (plan.liquids.holds(/d' $f
+          ./gradlew runGameTestServer --no-daemon > gametest.log 2>&1 || true
+          grep -v "^$" gametest.log | grep -iE "gametest|failed|passed|required|stream edge" | tail -n 60
   smoothed:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -25,18 +38,18 @@ jobs:
       fail-fast: false
       matrix:
         land: [vanilla, ftf]
-        version: [main, candidate]
+        version: [main, candidate, restart]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
         with: {distribution: temurin, java-version: "21", cache: gradle}
       - if: matrix.version == 'main'
         run: |
-          git fetch -q origin 8fc772825d5cfd0a440c2eb27ca6f83d6f03253a --depth=1
-          rm -rf src/main && git checkout 8fc772825d5cfd0a440c2eb27ca6f83d6f03253a -- src/main
+          git fetch -q origin e750a50704c16a9a5134f5cd3f47291056f7377f --depth=1
+          rm -rf src/main && git checkout e750a50704c16a9a5134f5cd3f47291056f7377f -- src/main
       - run: python3 tools/slope-measure/instrument.py .
       - if: matrix.land == 'ftf'
         run: ./gradlew runFtfPresetData --no-daemon
-      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} on 900 build/ftf-preset-data/freeterraforged_default_preset
+      - run: python3 tools/slope-measure/dump_heights.py . ${{ matrix.land }} on 900 build/ftf-preset-data/freeterraforged_default_preset ${{ matrix.version }}
       - if: failure()
         run: tail -n 80 slopes-*.log

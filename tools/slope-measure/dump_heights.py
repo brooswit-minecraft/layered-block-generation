@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).parent)); sys.path.insert(0, str(Path(__fi
 import ftf_acceptance as ftf
 import region_heights
 
-SITES = [(0, 0), (160, 0), (0, 200), (-190, 120)]  # chunk positions, 12 x 12 chunks each
+SITES = [(0, 0), (160, 0), (0, 200), (-190, 120), (300, 300), (-300, 0), (40, -240), (-120, -160)]  # chunk positions, 12 x 12 chunks each
 SIZE = 12
 
 
@@ -44,6 +44,13 @@ def main():
     try:
         for cx, cz in SITES:
             print(cmd(f"forceload add {cx*16} {cz*16} {(cx+SIZE-1)*16} {(cz+SIZE-1)*16}")[0], flush=True)
+        if len(sys.argv) > 6 and sys.argv[6] == 'restart':
+            time.sleep(1)
+            print('BEFORE STOP', cmd("time query gametime")[0], flush=True)
+            ftf.stop_server(process, log, 25590)
+            time.sleep(3)
+            process, log = ftf.run_server(repo, Path(f'{level}.log').resolve())
+            print('AFTER STOP', cmd("time query gametime")[0], cmd("forceload query")[0][:200], flush=True)
         if smoothing:
             settled(cmd, Path(f'{level}.log'), settle)
         else:
@@ -64,6 +71,9 @@ def main():
                 if cols is None: missing += 1; continue
                 for i, (h, c) in enumerate(cols):
                     heights[a * 16 + i % 16][b * 16 + i // 16] = h; cover[a * 16 + i % 16][b * 16 + i // 16] = c
+        wet = [(x, z, heights[x][z]) for x in range(SIZE * 16) for z in range(SIZE * 16) if cover[x][z] == 2]
+        layered = [w for w in wet if w[2] % 16]
+        print(f"WET {land} {n} columns={len(wet)} layered={len(layered)} {layered[:40]}")
         flat = [h for row in heights for h in row]
         delta = [flat[0]] + [flat[i] - flat[i - 1] for i in range(1, len(flat))]
         raw = struct.pack('<%di' % len(delta), *delta)
