@@ -148,7 +148,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          repository: brooswit-minecraft/dynamic-terrain
+          repository: brooswit-minecraft/legacy-dynamic-terrain
           ref: minecraft-500-remove-duplicate-worldgen-smoothing
           path: dynamic-terrain
 

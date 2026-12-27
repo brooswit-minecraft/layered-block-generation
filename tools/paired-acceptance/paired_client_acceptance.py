@@ -2,7 +2,7 @@
 """Disposable CI only.
 
 MINECRAFT-500 / Wroosbit review 52785 + self-review 52783: every prior acceptance run boots a
-dedicated SERVER with the coordinated Dynamic Terrain + Layered Slopes + Smooth Slopes set, never
+dedicated SERVER with the coordinated Dynamic Terrain + Layered Blocks + Layered Block Generation set, never
 a CLIENT -- the ticket requires both. A client boot also exercises the ONE launch path the
 dedicated-server-only per-world migration fix could not cover: a singleplayer/integrated-server
 save, chosen interactively, has no file that names it in advance the way server.properties names a

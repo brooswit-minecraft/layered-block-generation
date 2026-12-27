@@ -1,10 +1,13 @@
-# layered-slopes-smooth-terrain
+# Layered Block Generation
 
-Layered Slopes Smooth Terrain — automatic world-generation smoothing extracted
-from Dynamic Terrain, depending on Layered Slopes. Repository renamed from
-`smooth-slopes` for naming consistency with the other Layered Slopes
-compatibility mods (MINECRAFT-556); the shipped mod ID, package, registry and
-config namespaces are deliberately unchanged — see Compatibility note below.
+Layered Block Generation (formerly Layered Slopes Smooth Terrain, and before
+that Smooth Slopes) — automatic world-generation smoothing extracted from
+Dynamic Terrain, depending on Layered Blocks (formerly Layered Slopes).
+Repository renamed from `smooth-slopes` for naming consistency with the other
+Layered Slopes compatibility mods (MINECRAFT-556), and renamed in display from
+Layered Slopes Smooth Terrain to Layered Block Generation; the shipped mod ID,
+package, registry and config namespaces are deliberately unchanged — see
+Compatibility note below.
 
 NeoForge 1.21.1, Java 21. Mod ID: `smoothslopes` (unchanged; see
 Compatibility note). MIT licensed.
@@ -19,7 +22,7 @@ below), `CaveTransitionMath` (cave-floor/overhang-ceiling math),
 `SmoothMaterials` (a worldgen-only base-block -> layered-block lookup). It
 replaces 1-block steps on newly generated surfaces and underground cave
 floors/ceilings, in every dimension, with
-[Layered Slopes](https://github.com/brooswit-minecraft/layered-slopes)
+[Layered Blocks](https://github.com/brooswit-minecraft/layered-blocks)
 blocks, so slopes read as fractional ramps instead of staircases. **Only
 newly generated chunks are ever touched; existing chunks are never
 retroactively edited.** Manual grading, erosion, cave-ins and
@@ -41,7 +44,8 @@ deadlock chunk loading) to `ChunkSmoothing.smooth`.
 
 ## Compatibility note
 
-This repository and its GitHub display name changed; the shipped mod ID
+This repository and its display name changed (most recently to Layered Block
+Generation); the shipped mod ID
 (`smoothslopes`), Java package, config keys, registry/resource/data
 namespaces, migration checks and networking IDs did not. Existing worlds and
 modpacks keep recognizing this mod exactly as before — do not install this
@@ -50,7 +54,7 @@ mod; they are the same mod.
 
 ## Install / upgrade pairing
 
-Runs fully standalone with only Layered Slopes installed — **Dynamic
+Runs fully standalone with only Layered Blocks installed — **Dynamic
 Terrain is not required**. `neoforge.mods.toml` declares `layeredslopes`
 as a required dependency (not optional): this mod cannot place anything
 without the real registered layered-block family.
@@ -86,7 +90,7 @@ per-world override for that world (operator-authored or migrated on a
 previous start always wins), and never overwritten afterwards.
 
 **Registry identifiers:** block ids stay exactly as described above
-(Layered Slopes' preserved `dynamicterrain:layered_*` namespace). As of
+(Layered Blocks' preserved `dynamicterrain:layered_*` namespace). As of
 MINECRAFT-619 there is no longer a registered worldgen `Feature`/biome
 modifier id for worldgen smoothing at all — smoothing runs from
 `SmoothSlopesListener`'s runtime chunk-load hook instead (see above), so
@@ -107,12 +111,12 @@ this mod's own is never overwritten.
 
 Real runtime evidence: `CoinstalledGameTests` (`ci.yml`'s "Run GameTests"
 step, `./gradlew runGameTestServer` against a real NeoForge server with
-Layered Slopes installed alongside this mod —
+Layered Blocks installed alongside this mod —
 `scripts/check_gametest_count.py` fails closed unless both tests below
 are confirmed to have actually run and passed):
 - `smoothMaterialsResolvesToTheRealLayeredSlopesBlocks` — this mod's
   worldgen-only lookup resolves vanilla dirt/grass/stone to Layered
-  Slopes' real registered block instances in a live, coinstalled level.
+  Blocks' real registered block instances in a live, coinstalled level.
 - `structureAdjustBoundingBoxVanillaBehaviorStaysAsExpected` — pins down
   actual vanilla registry behaviour for `Structure.adjustBoundingBox`,
   which `ChunkSmoothing`'s own structure-footprint guard relies on,
