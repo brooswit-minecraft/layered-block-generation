@@ -673,7 +673,7 @@ public final class ChunkSmoothing {
             // there would make every thin snow layer look like a generic base block instead of the special
             // case it is.
             boolean isSnow = topState.is(Blocks.SNOW);
-            LayeredBlock layered = isSnow ? LayeredSlopesMod.LAYERED_SNOW_BLOCK.get() : SmoothMaterials.layeredFor(topState.getBlock());
+            LayeredBlock layered = isSnow ? LayeredSlopesMod.LAYERED_SNOW_BLOCK.get() : SmoothMaterials.surfaceLayeredFor(topState.getBlock());
             SmoothColumnRules.TopKind kind = layered == null ? SmoothColumnRules.TopKind.NONE
                     : topState.is(Blocks.BEDROCK) ? SmoothColumnRules.TopKind.BEDROCK
                     : isSnow ? SmoothColumnRules.TopKind.SNOW

@@ -105,6 +105,13 @@ public final class SmoothSlopesListener {
             returning.forEach(section -> queue.addNew(section, surfaceHints.contains(section.y())));
     }
 
+    /** Whether this chunk has smoothing queued or parked. For tests: an existing chunk never has. */
+    static boolean hasWorkFor(ServerLevel level, ChunkPos pos) {
+        SectionSchedule queue = PENDING.get(level);
+        Map<ChunkPos, Set<SectionSchedule.Section>> parked = DEFERRED.get(level);
+        return (queue != null && queue.hasWorkFor(pos.x, pos.z)) || (parked != null && parked.containsKey(pos));
+    }
+
     public static void onLevelTick(LevelTickEvent.Post event) {
         if (!(event.getLevel() instanceof ServerLevel serverLevel)) return;
         SectionSchedule queue = PENDING.get(serverLevel);

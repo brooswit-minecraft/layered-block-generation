@@ -20,6 +20,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
+import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -449,5 +450,162 @@ public final class CoinstalledGameTests {
         helper.assertTrue(level.getBlockState(new BlockPos(x, low + 1, z)).isAir(),
                 "farther floor stays untouched until its own section gets its turn");
         helper.succeed();
+    }
+
+    /**
+     * Podzol and mossy cobblestone ground both turn into layers of their own material through the
+     * real surface pass: one block below its neighbours the column rises, one above it drops.
+     * Ground that carries a plant or sits under water keeps its full block.
+     */
+    @GameTest(template = "flat_platform")
+    public static void podzolAndMossyBouldersSmoothOnOpenGround(GameTestHelper helper) {
+        var column = new SurfaceColumn(helper);
+        var expected = java.util.Map.of(
+                Blocks.PODZOL, LayeredSlopesMod.LAYERED_PODZOL.get(),
+                Blocks.MOSSY_COBBLESTONE, LayeredSlopesMod.LAYERED_MOSSY_COBBLESTONE.get());
+        for (var entry : expected.entrySet()) {
+            BlockState ground = entry.getKey().defaultBlockState();
+            // Podzol that gets covered turns to dirt, as grass does; stone keeps its own block.
+            BlockState covered = ground.is(Blocks.PODZOL) ? Blocks.DIRT.defaultBlockState() : ground;
+
+            column.reset(ground, Blocks.AIR.defaultBlockState(), Blocks.AIR.defaultBlockState());
+            column.smooth(1, List.of());
+            helper.assertTrue(column.above().is(entry.getValue()) && column.above().getValue(LayeredBlock.LAYERS) < 16,
+                    "a rise must add a partial layer of the same material on " + ground + ", got " + column.above());
+            helper.assertTrue(column.top().equals(covered), "the covered block must be " + covered + ", got " + column.top());
+
+            column.reset(ground, Blocks.AIR.defaultBlockState(), Blocks.AIR.defaultBlockState());
+            column.smooth(-1, List.of());
+            helper.assertTrue(column.top().is(entry.getValue()) && column.top().getValue(LayeredBlock.LAYERS) < 16,
+                    "a drop must thin " + ground + " to a partial layer of the same material, got " + column.top());
+            helper.assertTrue(column.above().isAir(), "a drop must not add anything above");
+
+            for (int direction : new int[] {1, -1}) {
+                for (BlockState cover : List.of(Blocks.FERN.defaultBlockState(), Blocks.WATER.defaultBlockState())) {
+                    column.reset(ground, cover, Blocks.AIR.defaultBlockState());
+                    column.smooth(direction, List.of());
+                    helper.assertTrue(column.top().equals(ground) && column.above().equals(cover),
+                            ground + " under " + cover + " must stay as it generated");
+                }
+            }
+            column.reset(ground, Blocks.AIR.defaultBlockState(), Blocks.WATER.defaultBlockState());
+            column.smooth(1, List.of());
+            helper.assertTrue(column.top().equals(ground) && column.above().isAir(),
+                    "a rise on " + ground + " must not put a layer straight under water");
+        }
+        column.clear();
+        helper.succeed();
+    }
+
+    /**
+     * Mossy cobblestone that somebody or something built stays whole: inside a structure's
+     * footprint, on a cave floor or ceiling (monster rooms), and in every chunk that already
+     * existed, which is where player builds and old worlds are.
+     */
+    @GameTest(template = "flat_platform")
+    public static void builtMossyCobblestoneStaysWhole(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockState mossy = Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+        var column = new SurfaceColumn(helper);
+        for (int direction : new int[] {1, -1}) {
+            column.reset(mossy, Blocks.AIR.defaultBlockState(), Blocks.AIR.defaultBlockState());
+            column.smooth(direction, List.of(new StructureBounds(column.x, column.z, column.x, column.z)));
+            helper.assertTrue(column.top().equals(mossy) && column.above().isAir(),
+                    "mossy cobblestone inside a structure footprint must not be smoothed");
+        }
+
+        helper.assertTrue(SmoothMaterials.layeredFor(Blocks.MOSSY_COBBLESTONE) == null,
+                "the underground pass must have no layer for mossy cobblestone");
+        for (boolean ceiling : new boolean[] {false, true}) {
+            column.reset(mossy, Blocks.AIR.defaultBlockState(), Blocks.AIR.defaultBlockState());
+            int y = column.top.getY();
+            BlockPos open = ceiling ? column.top.below() : column.top.above();
+            if (ceiling) {
+                level.setBlock(open, Blocks.AIR.defaultBlockState(), 2);
+                level.setBlock(column.top.above(), Blocks.STONE.defaultBlockState(), 2);
+            }
+            for (int direction : new int[] {1, -1}) {
+                var progress = new ChunkSmoothing.ChunkProgress(new int[18][18], column.others);
+                for (var row : progress.halo)
+                    Arrays.fill(row, List.of(new UndergroundTransitionScan.Transition(ceiling, y + direction)));
+                progress.halo[9][9] = List.of(new UndergroundTransitionScan.Transition(ceiling, y));
+                var budget = new TickWriteBudget(10);
+                for (int i = 0; i < 600 && !progress.interiorWork.allDone(); i++)
+                    ChunkSmoothing.stepInteriorColumn(level, column.chunk, column.pos, progress, budget);
+                helper.assertTrue(progress.interiorWork.allDone() && budget.remaining() == 10,
+                        "the underground pass must finish without spending a write");
+                helper.assertTrue(column.top().equals(mossy) && level.getBlockState(open).isAir(),
+                        "a mossy cobblestone cave " + (ceiling ? "ceiling" : "floor") + " must stay whole");
+            }
+        }
+        column.clear();
+
+        // The same event for the same chunk: read back from disk it queues nothing, newly
+        // generated it does. Never loaded into the level, so nothing real is smoothed here.
+        LevelChunk far = new LevelChunk(level, new ChunkPos(100_100, 100_100));
+        SmoothSlopesListener.onChunkLoad(new ChunkEvent.Load(far, false));
+        helper.assertFalse(SmoothSlopesListener.hasWorkFor(level, far.getPos()),
+                "a chunk that already existed must never be queued for smoothing");
+        SmoothSlopesListener.onChunkLoad(new ChunkEvent.Load(far, true));
+        helper.assertTrue(SmoothSlopesListener.hasWorkFor(level, far.getPos()),
+                "sanity: a newly generated chunk is queued");
+        helper.succeed();
+    }
+
+    /** One hand-placed column for the real surface pass; every other column in its chunk is shielded. */
+    private static final class SurfaceColumn {
+        final ServerLevel level;
+        final ChunkPos pos;
+        final LevelChunk chunk;
+        final int x;
+        final int z;
+        final BlockPos top;
+        final List<StructureBounds> others;
+
+        SurfaceColumn(GameTestHelper helper) {
+            level = helper.getLevel();
+            pos = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
+            chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+            int x0 = pos.getMinBlockX();
+            int z0 = pos.getMinBlockZ();
+            x = x0 + 8;
+            z = z0 + 8;
+            top = new BlockPos(x, level.getMinBuildHeight() + 40, z);
+            others = List.of(
+                    new StructureBounds(x0, z0, x - 1, z0 + 15),
+                    new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
+                    new StructureBounds(x, z0, x, z - 1),
+                    new StructureBounds(x, z + 1, x, z0 + 15));
+        }
+
+        BlockState top() { return level.getBlockState(top); }
+
+        BlockState above() { return level.getBlockState(top.above()); }
+
+        void reset(BlockState ground, BlockState cover, BlockState overCover) {
+            clear();
+            level.setBlock(top.below(), Blocks.STONE.defaultBlockState(), 2);
+            level.setBlock(top, ground, 2);
+            level.setBlock(top.above(), cover, 2);
+            level.setBlock(top.above(2), overCover, 2);
+        }
+
+        void clear() {
+            for (int dy = 2; dy >= -1; dy--) level.setBlock(top.above(dy), Blocks.AIR.defaultBlockState(), 2);
+        }
+
+        /** Runs the surface pass with every neighbour {@code direction} blocks above this column. */
+        void smooth(int direction, List<StructureBounds> extra) {
+            int[][] natural = new int[18][18];
+            for (int[] row : natural) Arrays.fill(row, top.getY() + 1 + direction);
+            natural[9][9] = top.getY() + 1;
+            List<StructureBounds> structures = new java.util.ArrayList<>(others);
+            structures.addAll(extra);
+            var progress = new ChunkSmoothing.ChunkProgress(natural, structures);
+            var budget = new TickWriteBudget(10);
+            for (int i = 0; i < 600 && !progress.surfaceDone(); i++)
+                ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
+            if (!progress.surfaceDone()) throw new IllegalStateException("the surface pass did not finish");
+        }
     }
 }
