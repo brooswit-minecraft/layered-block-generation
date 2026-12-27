@@ -21,13 +21,10 @@ public final class SmoothSlopesConfig {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         WORLDGEN_SMOOTHING = builder
                 .comment("Smooth newly generated terrain with layered blocks (1-block steps become fractional ramps), on the "
-                        + "surface and underground. Applied to every biome tagged #minecraft:is_overworld, #minecraft:is_nether "
-                        + "or #minecraft:is_end (data/smoothslopes/tags/worldgen/biome/smoothable.json) -- this covers every "
-                        + "vanilla biome plus any biome a mod adds to one of those three tags, including a custom/private "
-                        + "dimension's own biomes if that dimension's datapack tags them the same way (the normal modding "
-                        + "convention for an Overworld-, Nether- or End-like dimension). A custom dimension whose biomes carry "
-                        + "none of those tags is NOT covered; nothing short of a tag this mod cannot predict in advance would "
-                        + "cover that case. Existing chunks are never changed. At the border between old and new chunks the old side keeps its steps. "
+                        + "surface and underground, in every dimension -- Overworld, Nether, End, and any custom/private "
+                        + "dimension, regardless of what its biomes are tagged, since this runs from a runtime chunk-load "
+                        + "hook (MINECRAFT-619) rather than a datapack-driven, tag-gated worldgen feature. "
+                        + "Existing chunks are never changed. At the border between old and new chunks the old side keeps its steps. "
                         + "Extracted from Dynamic Terrain (MINECRAFT-500): if this server previously had Dynamic Terrain's own "
                         + "worldgenSmoothing explicitly set to false, that choice is carried over as this key's default on first write.")
                 .define("worldgenSmoothing", migratedDefault);

@@ -7,10 +7,7 @@ import org.slf4j.Logger;
 
 import com.mojang.logging.LogUtils;
 
-import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.world.level.levelgen.feature.Feature;
-import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -20,12 +17,12 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
-import net.neoforged.neoforge.registries.DeferredHolder;
-import net.neoforged.neoforge.registries.DeferredRegister;
 
 /**
- * Entry point and worldgen-feature registry. Extracted from Dynamic Terrain (MINECRAFT-500); the
- * layered block family itself stays in Layered Slopes (MINECRAFT-499), which this mod requires.
+ * Entry point. Extracted from Dynamic Terrain (MINECRAFT-500); the layered block family itself
+ * stays in Layered Slopes (MINECRAFT-499), which this mod requires. Worldgen smoothing itself is
+ * driven by {@link SmoothSlopesListener}'s runtime chunk-load hook (MINECRAFT-619), not a
+ * registered worldgen {@code Feature} -- see that class for why.
  */
 @Mod(SmoothSlopesMod.MODID)
 public class SmoothSlopesMod {
@@ -33,16 +30,13 @@ public class SmoothSlopesMod {
     public static final Logger LOGGER = LogUtils.getLogger();
     private static final LevelResource SERVER_CONFIG_DIR = new LevelResource("serverconfig");
 
-    public static final DeferredRegister<Feature<?>> FEATURES = DeferredRegister.create(Registries.FEATURE, MODID);
-
-    public static final DeferredHolder<Feature<?>, SmoothSurfaceFeature> SMOOTH_SURFACE =
-            FEATURES.register("smooth_surface", () -> new SmoothSurfaceFeature(NoneFeatureConfiguration.CODEC));
-
     public SmoothSlopesMod(IEventBus modEventBus, ModContainer modContainer) {
         EarlyPerWorldLegacyMigration.migrateAll(Path.of("."), LOGGER);
         modContainer.registerConfig(ModConfig.Type.SERVER, SmoothSlopesConfig.SPEC);
-        FEATURES.register(modEventBus);
         NeoForge.EVENT_BUS.addListener(SmoothSlopesMod::onServerAboutToStart);
+        NeoForge.EVENT_BUS.addListener(SmoothSlopesListener::onChunkLoad);
+        NeoForge.EVENT_BUS.addListener(SmoothSlopesListener::onLevelTick);
+        NeoForge.EVENT_BUS.addListener(SmoothSlopesListener::onLevelUnload);
         LOGGER.info("Smooth Slopes loaded");
     }
 

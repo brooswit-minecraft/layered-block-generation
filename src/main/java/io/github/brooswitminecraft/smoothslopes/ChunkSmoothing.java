@@ -10,33 +10,36 @@ import io.github.brooswitminecraft.layeredslopes.LayerMath;
 import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
 import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
 
-import com.mojang.serialization.Codec;
-
 import it.unimi.dsi.fastutil.longs.LongSet;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelAccessor;
-import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.feature.Feature;
-import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
-import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 
 /**
- * Runs once per newly generated chunk in the top_layer_modification step and replaces 1-block
- * steps on the surface -- and, see below, underground -- with layered blocks, so slopes are
- * smoother. It only edits the chunk's own columns. Its target comes from the generator's own
- * natural heights ({@link SurfaceSmoother}), so two neighbouring chunks agree along their edge.
+ * MINECRAFT-619: runs once per newly generated chunk -- in every dimension, tagged or not, see
+ * {@link SmoothSlopesListener} -- and replaces 1-block steps on the surface, and underground, with
+ * layered blocks, so slopes are smoother. It only edits the chunk's own columns. Its target comes
+ * from the generator's own natural heights ({@link SurfaceSmoother}), so two neighbouring chunks
+ * agree along their edge.
+ *
+ * <p>Originally a worldgen {@code Feature} invoked through a biome modifier, which only ever
+ * reaches biomes a datapack explicitly tags (vanilla's own three dimension-category tags, or
+ * whatever a mod's own biomes carry). That left a custom/private dimension whose biomes carry none
+ * of those tags unsmoothed, which the ticket requires covering. {@link SmoothSlopesListener}'s
+ * {@code ChunkEvent.Load}/tick hook calls {@link #smooth} unconditionally for every freshly
+ * generated chunk instead, so biome/dimension tagging no longer matters at all.
  *
  * <p>It leaves a column alone unless the surface is plain natural ground: the top block must have
  * a layered form, the cell above it must be air (no trees, plants or water), the cell below must
@@ -48,22 +51,22 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * it inflates by 12 blocks on every side whenever the structure declares terrain adaptation -- the
  * margin a village's or outpost's own blending needs kept around each piece so an open plaza or a
  * building's terrain-adaptation beard stays protected even with nothing placed directly above it.
- * If a structure merely referenced from this chunk cannot be resolved (its start chunk is outside
- * the worldgen region's cache), the whole chunk is left untouched rather than risk smoothing part
- * of its footprint -- see {@link #structureBoundsNear} and {@link StructureProtection}). These
- * material/cover/support/structure checks are shared by both the surface and underground passes.
- * A thin vanilla snow layer counts as plain ground in its own right: unlike every other natural
- * ground top, it doesn't block motion ({@code Blocks.SNOW} is {@code forceSolidOff}), so it has to
- * be explicitly discovered in {@link #groundHeight} rather than simply being the block the usual
- * height scan stops on. Once discovered, smoothing can thicken or thin it exactly like any other
- * material, directly in its own cell, so the result always sits flush with whatever is solid
- * beneath it -- resolved to {@link LayeredSlopesMod#LAYERED_SNOW_BLOCK} directly here rather than
- * through {@link SmoothMaterials}, so this stays a worldgen-only behaviour and does not also make
- * thin snow erodible or hand-gradable like a registered material would. The one place that needs
- * its own case is a rising surface, where the snow's own cell has to become a genuinely full block
- * first -- unlike every other natural ground top, thin snow is not already a full cube, so a new
- * cell added above it would otherwise float. Roads and farms have no layered form at all, so they
- * are untouched for a different reason. Gated by {@code worldgenSmoothing}.
+ * If a structure merely referenced from this chunk cannot be resolved (its start chunk is not
+ * loaded), the whole chunk is left untouched rather than risk smoothing part of its footprint --
+ * see {@link #structureBoundsNear} and {@link StructureProtection}). These material/cover/support/
+ * structure checks are shared by both the surface and underground passes. A thin vanilla snow
+ * layer counts as plain ground in its own right: unlike every other natural ground top, it doesn't
+ * block motion ({@code Blocks.SNOW} is {@code forceSolidOff}), so it has to be explicitly
+ * discovered in {@link #groundHeight} rather than simply being the block the usual height scan
+ * stops on. Once discovered, smoothing can thicken or thin it exactly like any other material,
+ * directly in its own cell, so the result always sits flush with whatever is solid beneath it --
+ * resolved to {@link LayeredSlopesMod#LAYERED_SNOW_BLOCK} directly here rather than through
+ * {@link SmoothMaterials}, so this stays a worldgen-only behaviour and does not also make thin snow
+ * erodible or hand-gradable like a registered material would. The one place that needs its own
+ * case is a rising surface, where the snow's own cell has to become a genuinely full block first --
+ * unlike every other natural ground top, thin snow is not already a full cube, so a new cell added
+ * above it would otherwise float. Roads and farms have no layered form at all, so they are
+ * untouched for a different reason. Gated by {@code worldgenSmoothing}.
  *
  * <p>MINECRAFT-619: after the surface pass, each column is also scanned downward for exposed cave
  * floors and ceilings (an overhang's underside is the exact same problem upside down -- see
@@ -78,25 +81,21 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * {@link #MAX_UNDERGROUND_TRANSITIONS} transitions per column so a deep, cavern-riddled column
  * cannot make a single chunk's generation arbitrarily expensive.
  */
-public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
-    public SmoothSurfaceFeature(Codec<NoneFeatureConfiguration> codec) {
-        super(codec);
-    }
+public final class ChunkSmoothing {
+    private ChunkSmoothing() {}
 
-    @Override
-    public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+    /** @return whether any block was actually changed */
+    public static boolean smooth(ServerLevel level, ChunkPos pos) {
         if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) {
             return false;
         }
-        WorldGenLevel level = context.level();
-        int x0 = context.origin().getX();
-        int z0 = context.origin().getZ();
+        int x0 = pos.getMinBlockX();
+        int z0 = pos.getMinBlockZ();
 
         // Resolved once per chunk, not per column: the chunk's own structure starts/references, kept to
-        // chunks already in cache (hasChunk) so this can never force-load a chunk outside the region this
-        // generation step was given -- doing that crashes worldgen instead of merely slowing it down. If a
-        // referenced structure's start chunk is out of cache, fail closed: skip the whole chunk rather than
-        // silently smoothing a column that structure might actually cover.
+        // chunks that are actually loaded (hasChunk) so this never forces a chunk load. If a referenced
+        // structure's start chunk isn't loaded, fail closed: skip the whole chunk rather than silently
+        // smoothing a column that structure might actually cover.
         Optional<List<StructureBounds>> structures = structureBoundsNear(level, x0 >> 4, z0 >> 4);
         if (structures.isEmpty()) {
             return false;
@@ -105,18 +104,33 @@ public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
 
         // Natural surface heights for the chunk plus a one-block border, all read from blocks. (Asking the
         // generator for heights costs milliseconds per column and made chunk generation several times slower.)
-        // The border belongs to neighbouring chunks that may already have been smoothed, so for those the
-        // fractional surface is rounded back to the nearest whole height; any error is at most a couple of
-        // sixteenths at the seam.
+        // The chunk's own 16x16 columns are always loaded (this is that chunk); the border belongs to
+        // neighbouring chunks that may not be. Unlike the worldgen-Feature-time version this replaced
+        // (which only ever ran inside a WorldGenRegion, whose own bounded cache made every neighbour read
+        // safe automatically), this runs against a real ServerLevel: EVERY border read is gated on
+        // hasChunk first, because an ungated LevelAccessor.getBlockState/getHeight on a real level forces
+        // that neighbour chunk to load (and, if it does not exist yet, to generate) -- which then fires
+        // its own ChunkEvent.Load, which queues more smoothing, whose own halo forces its neighbours,
+        // without bound (confirmed live: an unbounded chunk-generation cascade that never finished a
+        // GameTestServer boot). An unloaded neighbour instead falls back to the nearest already-known
+        // (interior) column's own height -- the same "assume flat continuation" no-op this mod's border
+        // handling already relies on elsewhere -- never a read into that neighbour's chunk.
         int[][] natural = new int[18][18];
+        for (int dx = 0; dx <= 15; dx++) {
+            for (int dz = 0; dz <= 15; dz++) {
+                natural[dx + 1][dz + 1] = groundHeight(level, x0 + dx, z0 + dz, false);
+            }
+        }
         for (int dx = -1; dx <= 16; dx++) {
             for (int dz = -1; dz <= 16; dz++) {
-                boolean own = dx >= 0 && dx <= 15 && dz >= 0 && dz <= 15;
+                if (dx >= 0 && dx <= 15 && dz >= 0 && dz <= 15) {
+                    continue; // interior: already computed above
+                }
                 int x = x0 + dx;
                 int z = z0 + dz;
-                natural[dx + 1][dz + 1] = own || !level.hasChunk(x >> 4, z >> 4)
-                        ? groundHeight(level, x, z, false)
-                        : groundHeight(level, x, z, true);
+                natural[dx + 1][dz + 1] = level.hasChunk(x >> 4, z >> 4)
+                        ? groundHeight(level, x, z, true)
+                        : natural[clampToChunk(dx) + 1][clampToChunk(dz) + 1];
             }
         }
         boolean changed = false;
@@ -135,12 +149,26 @@ public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         // MINECRAFT-619: underground/overhang smoothing, below whatever the surface pass just did.
         // Every transition is found before any of them are written (same borrow-the-natural-reading
         // pattern as the surface pass above), so a neighbour's contribution is never read back
-        // mid-write.
+        // mid-write. Border columns are hasChunk-gated exactly like the surface pass above, for the
+        // same reason -- an unloaded neighbour contributes no transitions at all (CaveTransitionMath's
+        // own neighborOrDefault already treats a missing transition as a no-op).
         @SuppressWarnings("unchecked")
         List<Transition>[][] caveTransitions = new List[18][18];
+        for (int dx = 0; dx <= 15; dx++) {
+            for (int dz = 0; dz <= 15; dz++) {
+                caveTransitions[dx + 1][dz + 1] = transitions(level, x0 + dx, natural[dx + 1][dz + 1], z0 + dz);
+            }
+        }
         for (int dx = -1; dx <= 16; dx++) {
             for (int dz = -1; dz <= 16; dz++) {
-                caveTransitions[dx + 1][dz + 1] = transitions(level, x0 + dx, natural[dx + 1][dz + 1], z0 + dz);
+                if (dx >= 0 && dx <= 15 && dz >= 0 && dz <= 15) {
+                    continue; // interior: already computed above
+                }
+                int x = x0 + dx;
+                int z = z0 + dz;
+                caveTransitions[dx + 1][dz + 1] = level.hasChunk(x >> 4, z >> 4)
+                        ? transitions(level, x, natural[dx + 1][dz + 1], z)
+                        : List.of();
             }
         }
         List<Transition>[][] aroundTransitions = new List[3][3];
@@ -157,15 +185,19 @@ public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
         return changed;
     }
 
+    /** Clamps a halo offset (-1..16) back into this chunk's own 0..15 range, for the unloaded-neighbour fallback. */
+    private static int clampToChunk(int offset) {
+        return Math.max(0, Math.min(15, offset));
+    }
+
     /**
      * Bounding boxes of every structure touching this chunk: ones that start here (always resolvable,
      * no lookup needed), plus ones that merely reference this chunk, resolved from the chunk that
-     * actually started them when that chunk is in cache ({@code hasChunk} is checked before every
-     * {@code getChunk}, so this never forces a chunk load outside the generation step's region --
-     * doing that crashes worldgen rather than just being slow). The fail-closed policy for an
-     * unresolved reference lives in {@link StructureProtection}, which this only feeds.
+     * actually started them when that chunk is loaded ({@code hasChunk} is checked before every
+     * {@code getChunk}). The fail-closed policy for an unresolved reference lives in
+     * {@link StructureProtection}, which this only feeds.
      */
-    private static Optional<List<StructureBounds>> structureBoundsNear(WorldGenLevel level, int chunkX, int chunkZ) {
+    private static Optional<List<StructureBounds>> structureBoundsNear(LevelAccessor level, int chunkX, int chunkZ) {
         if (!level.hasChunk(chunkX, chunkZ)) {
             return Optional.of(List.of());
         }
@@ -223,6 +255,15 @@ public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
      * Top of the highest ground block in a column, looking down through trees, leaves and air. With
      * {@code roundLayered}, a floor-anchored layered block on top counts as its fractional height, rounded.
      *
+     * <p>Uses {@code OCEAN_FLOOR}, not the worldgen-only {@code OCEAN_FLOOR_WG} variant the original
+     * {@code Feature}-time version used: by the time {@link SmoothSlopesListener} calls into this
+     * (after the chunk is fully generated, not during generation), only the four heightmap types
+     * vanilla actually keeps past {@code ChunkStatus.FULL} are primed at all -- querying {@code
+     * OCEAN_FLOOR_WG} here logs "Unprimed heightmap" and returns a bogus value instead (confirmed
+     * live). {@code OCEAN_FLOOR} reflects the chunk's real, final state anyway, which by this point
+     * is strictly more accurate than the intermediate worldgen snapshot {@code OCEAN_FLOOR_WG} would
+     * have given.
+     *
      * <p>{@code Blocks.SNOW} (the thin vanilla snow layer) is registered {@code forceSolidOff}, so
      * {@code blocksMotion()} is false for it at any layer count and the loop below walks straight through
      * it to the real ground underneath, same as it walks through air. A thin snow layer directly on top
@@ -231,7 +272,7 @@ public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
      */
     private static int groundHeight(LevelAccessor level, int x, int z, boolean roundLayered) {
         int minY = level.getMinBuildHeight();
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1, z);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(x, level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z) - 1, z);
         while (pos.getY() > minY) {
             BlockState state = level.getBlockState(pos);
             if (!state.isAir() && state.blocksMotion() && !state.is(BlockTags.LEAVES) && !state.is(BlockTags.LOGS)) {
@@ -401,7 +442,22 @@ public class SmoothSurfaceFeature extends Feature<NoneFeatureConfiguration> {
                 .setValue(LayeredBlock.ANCHOR, anchor);
     }
 
+    /**
+     * MINECRAFT-619 live crash (ServerHangWatchdog, confirmed via the hosted paired-acceptance
+     * job's uploaded server log): {@code Level.markAndNotifyBlock} runs its neighbour-shape-update
+     * pass ({@code updateNeighbourShapes}/{@code updateIndirectNeighbourShapes}) unless {@code
+     * UPDATE_KNOWN_SHAPE} is set, regardless of whether {@code UPDATE_NEIGHBORS} is -- {@code
+     * UPDATE_CLIENTS} alone (this call's flag under the old worldgen-{@code Feature} design,
+     * unchanged until now) does not suppress it. That pass calls {@code getBlockState} on every
+     * face neighbour, including across a chunk boundary; inside a {@code WorldGenRegion} (the old
+     * design) that was always already-cached and instant, but against a real {@code ServerLevel}
+     * (this design) an unloaded neighbour's {@code getChunk} blocks the main thread waiting for it
+     * to load -- while already running ON the main thread, inside this very tick. Confirmed live:
+     * a 60-second {@code ServerHangWatchdog} crash with this exact call on the stack. {@code
+     * UPDATE_NEIGHBORS} (redstone/observer {@code neighborChanged} notification) was never set by
+     * this call either, before or after; only the shape-update pass needed suppressing.
+     */
     private static void set(LevelAccessor level, BlockPos pos, BlockState state) {
-        level.setBlock(pos, state, Block.UPDATE_CLIENTS);
+        level.setBlock(pos, state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
     }
 }

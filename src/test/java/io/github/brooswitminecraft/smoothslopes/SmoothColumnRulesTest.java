@@ -10,7 +10,7 @@ import io.github.brooswitminecraft.smoothslopes.SmoothColumnRules.TopKind;
 import io.github.brooswitminecraft.smoothslopes.SurfaceSmoother.Cell;
 
 /**
- * Exercises the exact decision {@link SmoothSurfaceFeature#smoothColumn} calls into — not a parallel
+ * Exercises the exact decision {@link ChunkSmoothing#smoothColumn} calls into — not a parallel
  * reimplementation of it. {@code belowOccludes} stands in for "solid support," true for both stone and a
  * full snow block underneath a thin snow layer: this decision never distinguishes between them, which is
  * why {@link #snowOverStoneAndSnowOverSnowBlockBehaveIdentically} asserts that directly.

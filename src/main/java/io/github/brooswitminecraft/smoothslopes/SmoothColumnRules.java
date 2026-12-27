@@ -4,7 +4,7 @@ import io.github.brooswitminecraft.layeredslopes.LayerMath;
 
 /**
  * The pure decision for one column of worldgen smoothing, free of Minecraft types.
- * {@link SmoothSurfaceFeature} reads the real blocks at a column into a {@link TopKind} and two
+ * {@link ChunkSmoothing} reads the real blocks at a column into a {@link TopKind} and two
  * booleans, calls {@link #plan}, and turns the result back into actual block writes; this class
  * never touches a {@code BlockState}.
  */

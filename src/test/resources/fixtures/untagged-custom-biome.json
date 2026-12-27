@@ -1,0 +1,6 @@
+{
+  "_description": "MINECRAFT-619 fixture: a minimal custom/private-dimension biome that deliberately carries none of the vanilla dimension-category tags a data-driven biome modifier would have required. Used by UntaggedCustomBiomeCoverageTest as a concrete example of the exact case the runtime chunk-load hook must still reach.",
+  "dimension": "examplemod:private_realm",
+  "biome": "examplemod:private_realm/mystic_hollow",
+  "tags": []
+}

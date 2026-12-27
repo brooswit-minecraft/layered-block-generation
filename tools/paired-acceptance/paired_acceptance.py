@@ -21,8 +21,9 @@ server boots:
 Dynamic Terrain no longer registers any worldgen smoothing feature at all at this PR's head (the
 reviewed diff already confirmed that removal); this script's own behavioral evidence is that
 smoothing only ever happens when Smooth Slopes' own migrated config says so, which is the
-practical proof available over plain vanilla RCON that only smoothslopes:smooth_surface is what
-runs -- it cannot enumerate the registered Feature ids directly.
+practical proof available over plain vanilla RCON that only Smooth Slopes' own runtime chunk-load
+hook (MINECRAFT-619; no registered worldgen Feature id to enumerate at all, before or after that
+change) is what runs.
 
 Usage: paired_acceptance.py <smooth-slopes-repo-dir> <dynamic-terrain-jar-path>
 """

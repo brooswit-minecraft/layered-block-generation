@@ -16,9 +16,8 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 /**
  * MINECRAFT-500 acceptance evidence: coinstalled runtime proof, not just compile-time, that Smooth
- * Slopes and Layered Slopes actually boot and interoperate together (the run succeeding at all,
- * and the feature registration resolving, is the coinstalled-load evidence), and that
- * {@link SmoothMaterials} -- the actual boundary code {@link SmoothSurfaceFeature} uses to consume
+ * Slopes and Layered Slopes actually boot and interoperate together, and that
+ * {@link SmoothMaterials} -- the actual boundary code {@link ChunkSmoothing} uses to consume
  * the extracted block API -- resolves to real, running {@link LayeredBlock} instances. Mirrors
  * Dynamic Terrain's own {@code CoinstalledGameTests} for the MINECRAFT-499 split.
  */
@@ -40,28 +39,9 @@ public final class CoinstalledGameTests {
     }
 
     /**
-     * The worldgen feature this mod registers must actually be present in the real, live feature
-     * registry with both mods installed -- proof the split's own registration wiring (not just the
-     * datapack JSONs) actually resolves at runtime.
-     */
-    @GameTest(template = "flat_platform")
-    public static void smoothSurfaceFeatureIsRegistered(GameTestHelper helper) {
-        helper.assertTrue(SmoothSlopesMod.SMOOTH_SURFACE.isBound(),
-                "smoothslopes:smooth_surface must be a bound, registered Feature");
-        helper.assertTrue(SmoothSlopesMod.SMOOTH_SURFACE.get() instanceof SmoothSurfaceFeature,
-                "the registered smooth_surface feature must be this mod's own SmoothSurfaceFeature");
-        helper.succeed();
-    }
-
-    /**
-     * MINECRAFT-500 nonblocking cleanup (53502): on this branch, {@code SmoothSurfaceFeature} no
-     * longer calls {@code Structure.adjustBoundingBox} at all -- the structure-footprint guard it
-     * backed has been removed entirely, per John's direction, not merely narrowed to per-piece
-     * boxes. This test is inherited from the per-piece-guard candidate (PR #2,
-     * minecraft-504-piece-structure-protection) where it verified that guard's real behavior
-     * against the REAL registered vanilla structures. It is kept here only for parity with that
-     * comparison candidate and to pin down actual vanilla registry behavior as a general
-     * regression check; it no longer exercises anything this branch's own feature code does.
+     * MINECRAFT-619: pins down actual vanilla registry behaviour for {@code adjustBoundingBox},
+     * which {@link ChunkSmoothing}'s own structure-footprint guard relies on, against the REAL
+     * registered vanilla structures (not a fake/synthetic one) as a general regression check.
      */
     @GameTest(template = "flat_platform")
     public static void structureAdjustBoundingBoxVanillaBehaviorStaysAsExpected(GameTestHelper helper) {

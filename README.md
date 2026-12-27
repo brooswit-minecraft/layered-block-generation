@@ -9,12 +9,16 @@ config namespaces are deliberately unchanged — see Compatibility note below.
 NeoForge 1.21.1, Java 21. Mod ID: `smoothslopes` (unchanged; see
 Compatibility note). MIT licensed.
 
-Ships Dynamic Terrain's worldgen-only surface smoothing (MINECRAFT-500):
-`SmoothSurfaceFeature` (the registered `top_layer_modification` feature),
+Ships Dynamic Terrain's worldgen-only surface smoothing (MINECRAFT-500),
+extended underground and to every dimension (MINECRAFT-619):
+`ChunkSmoothing` (the actual smoothing decisions and block writes),
+`SmoothSlopesListener` (the runtime chunk-load hook that drives it, see
+below), `CaveTransitionMath` (cave-floor/overhang-ceiling math),
 `SmoothColumnRules`/`SurfaceSmoother` (the pure column/height decisions),
 `StructureBounds`/`StructureProtection` (structure-footprint protection), and
 `SmoothMaterials` (a worldgen-only base-block -> layered-block lookup). It
-replaces 1-block steps on newly generated overworld surfaces with
+replaces 1-block steps on newly generated surfaces and underground cave
+floors/ceilings, in every dimension, with
 [Layered Slopes](https://github.com/brooswit-minecraft/layered-slopes)
 blocks, so slopes read as fractional ramps instead of staircases. **Only
 newly generated chunks are ever touched; existing chunks are never
@@ -23,6 +27,17 @@ driving-surface physics are **not** part of this mod — they stay in
 [Legacy Dynamic Terrain](https://github.com/brooswit-minecraft/legacy-dynamic-terrain)
 (formerly Dynamic Terrain), which no longer registers this feature once it
 depends on this mod.
+
+**Why a runtime hook, not a worldgen `Feature`/biome modifier (MINECRAFT-619):**
+a datapack-driven biome modifier only ever reaches a biome a datapack
+explicitly tags (vanilla's own per-dimension category tags, or whatever a
+mod's own biomes carry) — a custom/private dimension whose biomes carry
+none of those tags would never get smoothed. `SmoothSlopesListener`
+listens for `ChunkEvent.Load` with `isNewChunk() == true` instead, which
+fires for every freshly generated chunk in every dimension with no tag
+involved at all, and defers the actual smoothing one level tick (NeoForge's
+own javadoc warns that touching the level directly inside that event can
+deadlock chunk loading) to `ChunkSmoothing.smooth`.
 
 ## Compatibility note
 
@@ -70,21 +85,14 @@ like the global case: skipped entirely if this mod already has its own
 per-world override for that world (operator-authored or migrated on a
 previous start always wins), and never overwritten afterwards.
 
-**Registry identifiers — why renaming this one is safe:** `smooth_surface`
-moves from the `dynamicterrain` namespace to `smoothslopes`
-(`neoforge:add_features`/`worldgen/configured_feature`/`worldgen/placed_feature`).
-Unlike the layered *blocks* themselves (which Layered Slopes deliberately
-kept under the legacy `dynamicterrain` namespace because block ids are
-saved per-chunk), a worldgen *feature* id is not written into chunk data —
-it is only resolved while a chunk is actively generating — so an existing
-save's already-placed blocks keep resolving exactly as before, through
-Layered Slopes' preserved `dynamicterrain:layered_*` ids, regardless of
-this rename. This does **not** cover a third-party datapack or world
-preset that references `dynamicterrain:smooth_surface` directly by id
-(e.g. a custom biome's own feature list, or another pack's world-preset
-JSON) — such a reference would need updating to `smoothslopes:smooth_surface`
-by whoever maintains it, same as any upstream id rename; this mod has no
-way to discover or migrate an arbitrary third party's own datapack.
+**Registry identifiers:** block ids stay exactly as described above
+(Layered Slopes' preserved `dynamicterrain:layered_*` namespace). As of
+MINECRAFT-619 there is no longer a registered worldgen `Feature`/biome
+modifier id for worldgen smoothing at all — smoothing runs from
+`SmoothSlopesListener`'s runtime chunk-load hook instead (see above), so
+there is no `smoothslopes:smooth_surface` (or earlier
+`dynamicterrain:smooth_surface`) id for a third-party datapack to
+reference in the first place; nothing to migrate for that removal.
 
 ## Test coverage — what's covered, what isn't
 
@@ -100,14 +108,15 @@ this mod's own is never overwritten.
 Real runtime evidence: `CoinstalledGameTests` (`ci.yml`'s "Run GameTests"
 step, `./gradlew runGameTestServer` against a real NeoForge server with
 Layered Slopes installed alongside this mod —
-`scripts/check_gametest_count.py` fails closed unless both named tests
-below are confirmed to have actually run and passed):
+`scripts/check_gametest_count.py` fails closed unless both tests below
+are confirmed to have actually run and passed):
 - `smoothMaterialsResolvesToTheRealLayeredSlopesBlocks` — this mod's
   worldgen-only lookup resolves vanilla dirt/grass/stone to Layered
   Slopes' real registered block instances in a live, coinstalled level.
-- `smoothSurfaceFeatureIsRegistered` — `smoothslopes:smooth_surface` is a
-  bound, registered `Feature`, and resolves to this mod's own
-  `SmoothSurfaceFeature` class.
+- `structureAdjustBoundingBoxVanillaBehaviorStaysAsExpected` — pins down
+  actual vanilla registry behaviour for `Structure.adjustBoundingBox`,
+  which `ChunkSmoothing`'s own structure-footprint guard relies on,
+  against the real registered vanilla structures.
 
 Exact-release FreeTerraForged acceptance (`ci.yml`'s `freeterraforged-acceptance`
 job, `tools/freeterraforged-acceptance/ftf_acceptance.py`): FreeTerraForged
@@ -127,12 +136,13 @@ run, same seed and columns, found zero — e.g. `(16, -8)` is
 That is a real, direct before/after result, not an inference from
 co-loading.
 
-**Still not covered, and not manually playtested in this PR:** actual
-chunk-generation output beyond what the FreeTerraForged acceptance above
-already samples (`SmoothSurfaceFeature.place()` itself needs a real
-`WorldGenLevel` during chunk generation, which the GameTest framework does
-not provide — the pure decision it delegates to is covered by the unit
-tests above instead), and a genuine player-driven in-game playtest.
+**Still not covered, and not manually playtested in this PR:** a genuine
+player-driven in-game playtest across multiple real dimensions. (As of
+MINECRAFT-619, `ChunkSmoothing.smooth` takes an ordinary `ServerLevel` and
+`ChunkPos` rather than a worldgen-only `WorldGenLevel`, so unlike the
+original `Feature`-based design, the GameTest framework's real
+`ServerLevel` can exercise it directly — see `CoinstalledGameTests` for
+what currently does.)
 
 ## Building
 
