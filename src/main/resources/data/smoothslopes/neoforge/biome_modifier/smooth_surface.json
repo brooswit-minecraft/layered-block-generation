@@ -1,6 +1,6 @@
 {
   "type": "neoforge:add_features",
-  "biomes": "#minecraft:is_overworld",
+  "biomes": "#smoothslopes:smoothable",
   "features": "smoothslopes:smooth_surface",
   "step": "top_layer_modification"
 }

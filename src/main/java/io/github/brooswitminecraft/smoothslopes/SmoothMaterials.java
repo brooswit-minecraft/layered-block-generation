@@ -67,6 +67,9 @@ final class SmoothMaterials {
         register(Blocks.NETHERRACK, LayeredSlopesMod.LAYERED_NETHERRACK);
         register(Blocks.BLACKSTONE, LayeredSlopesMod.LAYERED_BLACKSTONE);
         register(Blocks.GRASS_BLOCK, LayeredSlopesMod.LAYERED_GRASS);
+        // MINECRAFT-619: End stone, now that Layered Slopes provides a layered variant (MINECRAFT-617),
+        // so End terrain (surface and underground) smooths like every other registered material.
+        register(Blocks.END_STONE, LayeredSlopesMod.LAYERED_END_STONE);
         // Soil blocks with a different top layer grade into plain layered dirt: the podzol or mycelium
         // top is lost with the first pull. Dynamic Terrain's own LayeredMaterials registers the same
         // mapping for its grading tool/erosion; mirrored here only for worldgen smoothing's own lookup.
