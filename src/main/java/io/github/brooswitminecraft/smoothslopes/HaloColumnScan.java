@@ -2,6 +2,7 @@ package io.github.brooswitminecraft.smoothslopes;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 
 import io.github.brooswitminecraft.smoothslopes.UndergroundTransitionScan.StepResult;
@@ -60,5 +61,39 @@ final class HaloColumnScan {
             accumulated.add(result.transition());
         }
         return new StepOutcome(new State(state.y() - 1, state.minY(), result.solid(), accumulated), null);
+    }
+
+    /**
+     * One cave-scan step with bounded read batching. It reads Y by Y, exactly as {@link #step}
+     * does, down to the bottom of the current 16-block section at most, and stops early as soon as
+     * {@code readTimeRemains} says this tick's read time is spent. The first Y is always read, so a
+     * step never makes less progress than a one-Y step. A step that stops early, or at the section
+     * bottom, resumes on its next call at the next unread Y with the same solidity carried over, so
+     * the transitions found are exactly the Y-by-Y scan's however the column is cut into steps.
+     * {@code stillLoaded} is checked once per step, before any read: every read of the step goes
+     * through the same already-resolved chunk within one call, so nothing can unload in between.
+     *
+     * @param readTimeRemains asked before each read after the first; this is how reads are
+     *                        charged to the tick's time budget
+     */
+    static StepOutcome stepBatched(State state, boolean stillLoaded, IntPredicate solidAt, BooleanSupplier readTimeRemains) {
+        if (!stillLoaded || state.y() < state.minY()) {
+            return step(state, stillLoaded, solidAt);
+        }
+        int lowest = Math.max(state.minY(), sectionBottom(state.y()));
+        StepOutcome outcome = step(state, true, solidAt);
+        while (outcome.finished() == null) {
+            State next = outcome.next();
+            if (next.y() < lowest || !readTimeRemains.getAsBoolean()) {
+                return outcome;
+            }
+            outcome = step(next, true, solidAt);
+        }
+        return outcome;
+    }
+
+    /** The lowest Y of the 16-block section holding {@code y}. */
+    static int sectionBottom(int y) {
+        return y - Math.floorMod(y, 16);
     }
 }
