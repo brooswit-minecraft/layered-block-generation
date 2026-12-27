@@ -44,7 +44,86 @@ public final class CoinstalledGameTests {
                 "SmoothMaterials.layeredFor(GRASS_BLOCK) must resolve to Layered Slopes' own LAYERED_GRASS");
         helper.assertTrue(SmoothMaterials.layeredFor(Blocks.STONE) == LayeredSlopesMod.LAYERED_STONE.get(),
                 "SmoothMaterials.layeredFor(STONE) must resolve to Layered Slopes' own LAYERED_STONE");
+        requestedMaterialsGoThroughRealSmoothing(helper);
+        bedrockBoundaryAndSurfaceStaySafe(helper);
         helper.succeed();
+    }
+
+    /** Actual production interior transition on both anchors for each available new material. */
+    private static void requestedMaterialsGoThroughRealSmoothing(GameTestHelper helper) {
+        var level=helper.getLevel();BlockPos origin=helper.absolutePos(BlockPos.ZERO);ChunkPos pos=new ChunkPos(origin);
+        int x0=pos.getMinBlockX(),z0=pos.getMinBlockZ(),dx=8,dz=8,x=x0+dx,z=z0+dz;
+        var materials=java.util.Map.of(Blocks.SCULK,"layered_sculk",Blocks.WARPED_NYLIUM,"layered_warped_nylium",Blocks.CRIMSON_NYLIUM,"layered_crimson_nylium",Blocks.BASALT,"layered_basalt",Blocks.SOUL_SAND,"layered_soul_sand",Blocks.SOUL_SOIL,"layered_soul_soil",Blocks.GLOWSTONE,"layered_glowstone",Blocks.BEDROCK,"layered_bedrock");
+        var protectedColumns=List.of(new StructureBounds(x0,z0,x-1,z0+15),new StructureBounds(x+1,z0,x0+15,z0+15),new StructureBounds(x,z0,x,z-1),new StructureBounds(x,z+1,x,z0+15));
+        LevelChunk chunk=(LevelChunk)ChunkSmoothing.loadedChunkOrNull(level,pos.x,pos.z);
+        for(var e:materials.entrySet()) {
+            var expected=net.minecraft.core.registries.BuiltInRegistries.BLOCK.getOptional(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("dynamicterrain",e.getValue())).orElse(null);
+            var layered=SmoothMaterials.layeredFor(e.getKey());helper.assertTrue(layered==expected,"exact registered mapping for "+e.getKey());
+            if(layered==null)continue; // deliberately compatible with the older compile-time core pin
+            for(boolean ceiling:new boolean[]{false,true}) {
+                int y=level.getMinBuildHeight()+30;BlockPos top=new BlockPos(x,y,z),open=ceiling?top.below():top.above(),support=ceiling?top.above():top.below();
+                level.setBlock(top,e.getKey().defaultBlockState(),2);level.setBlock(open,Blocks.AIR.defaultBlockState(),2);level.setBlock(support,Blocks.STONE.defaultBlockState(),2);
+                if(e.getKey()==Blocks.BEDROCK) {level.setBlock(top.east(),Blocks.BEDROCK.defaultBlockState(),2);level.setBlock(open.east(),Blocks.SCULK_CATALYST.defaultBlockState(),2);}
+                var progress=new ChunkSmoothing.ChunkProgress(new int[18][18],protectedColumns);
+                for(int hx=0;hx<18;hx++)for(int hz=0;hz<18;hz++)progress.halo[hx][hz]=List.of(new UndergroundTransitionScan.Transition(ceiling,y+(ceiling?-1:1)));
+                progress.halo[dx+1][dz+1]=List.of(new UndergroundTransitionScan.Transition(ceiling,y));
+                var budget=new TickWriteBudget(10);
+                for(int i=0;i<300&&ChunkSmoothing.stepInteriorColumn(level,chunk,pos,progress,budget);i++){}
+                var actual=level.getBlockState(open);
+                helper.assertTrue(actual.is(layered)&&actual.getValue(LayeredBlock.ANCHOR)==(ceiling?io.github.brooswitminecraft.layeredslopes.Anchor.CEILING:io.github.brooswitminecraft.layeredslopes.Anchor.FLOOR),"real new material transition must write correct anchor: "+e.getKey()+" "+actual);
+                if(e.getKey()==Blocks.BEDROCK) {
+                    helper.assertTrue(level.getBlockState(top).is(Blocks.BEDROCK),"rise must retain the complete bedrock backing");
+                    helper.assertTrue(level.getBlockState(top.east()).is(Blocks.BEDROCK)&&level.getBlockState(open.east()).is(Blocks.SCULK_CATALYST),"neighboring protected terrain/features stay untouched");
+                    // Inverse neighbor heights demand a DROP; actual bedrock and open cell remain unchanged.
+                    level.setBlock(open,Blocks.AIR.defaultBlockState(),2);
+                    progress=new ChunkSmoothing.ChunkProgress(new int[18][18],protectedColumns);
+                    for(int hx=0;hx<18;hx++)for(int hz=0;hz<18;hz++)progress.halo[hx][hz]=List.of(new UndergroundTransitionScan.Transition(ceiling,y+(ceiling?1:-1)));
+                    progress.halo[dx+1][dz+1]=List.of(new UndergroundTransitionScan.Transition(ceiling,y));
+                    budget=new TickWriteBudget(10);for(int i=0;i<300&&ChunkSmoothing.stepInteriorColumn(level,chunk,pos,progress,budget);i++){}
+                    helper.assertTrue(level.getBlockState(top).is(Blocks.BEDROCK)&&level.getBlockState(open).isAir()&&budget.remaining()==10,"bedrock drop must never thin the full seal");
+                }
+                // A real feature occupying the open side must not be overwritten on a subsequent plan.
+                level.setBlock(open,Blocks.SCULK_SENSOR.defaultBlockState(),2);
+                progress=new ChunkSmoothing.ChunkProgress(new int[18][18],protectedColumns);
+                for(int hx=0;hx<18;hx++)for(int hz=0;hz<18;hz++)progress.halo[hx][hz]=List.of(new UndergroundTransitionScan.Transition(ceiling,y+(ceiling?-1:1)));
+                progress.halo[dx+1][dz+1]=List.of(new UndergroundTransitionScan.Transition(ceiling,y));
+                budget=new TickWriteBudget(10);for(int i=0;i<300&&ChunkSmoothing.stepInteriorColumn(level,chunk,pos,progress,budget);i++){}
+                helper.assertTrue(level.getBlockState(open).is(Blocks.SCULK_SENSOR),"feature must survive smoothing");
+            }
+        }
+        for(var feature:List.of(Blocks.SCULK_SENSOR,Blocks.SCULK_CATALYST,Blocks.SCULK_SHRIEKER,Blocks.SCULK_VEIN))helper.assertTrue(SmoothMaterials.layeredFor(feature)==null,"unrequested feature must remain unmapped: "+feature);
+    }
+
+    /** Real surface plus absolute lower/upper world-boundary seals remain intact. */
+    private static void bedrockBoundaryAndSurfaceStaySafe(GameTestHelper helper) {
+        var level=helper.getLevel();var layered=SmoothMaterials.layeredFor(Blocks.BEDROCK);if(layered==null)return;
+        ChunkPos pos=new ChunkPos(helper.absolutePos(BlockPos.ZERO));int x0=pos.getMinBlockX(),z0=pos.getMinBlockZ(),x=x0+8,z=z0+8;
+        LevelChunk chunk=(LevelChunk)ChunkSmoothing.loadedChunkOrNull(level,pos.x,pos.z);
+        var protectedColumns=List.of(new StructureBounds(x0,z0,x-1,z0+15),new StructureBounds(x+1,z0,x0+15,z0+15),new StructureBounds(x,z0,x,z-1),new StructureBounds(x,z+1,x,z0+15));
+        for(int y:new int[]{level.getMinBuildHeight(),level.getMaxBuildHeight()-1,level.getMinBuildHeight()+40}) {
+            boolean boundary=y==level.getMinBuildHeight()||y==level.getMaxBuildHeight()-1;
+            boolean ceiling=y==level.getMaxBuildHeight()-1;
+            BlockPos top=new BlockPos(x,y,z),open=ceiling?top.below():top.above();
+            level.setBlock(top,Blocks.BEDROCK.defaultBlockState(),2);level.setBlock(open,Blocks.AIR.defaultBlockState(),2);
+            if(!boundary)level.setBlock(top.below(),Blocks.STONE.defaultBlockState(),2);
+            if(boundary) {
+                var progress=new ChunkSmoothing.ChunkProgress(new int[18][18],protectedColumns);
+                for(int hx=0;hx<18;hx++)for(int hz=0;hz<18;hz++)progress.halo[hx][hz]=List.of(new UndergroundTransitionScan.Transition(ceiling,y+(ceiling?-1:1)));
+                progress.halo[9][9]=List.of(new UndergroundTransitionScan.Transition(ceiling,y));
+                var budget=new TickWriteBudget(10);for(int i=0;i<300&&ChunkSmoothing.stepInteriorColumn(level,chunk,pos,progress,budget);i++){}
+                helper.assertTrue(level.getBlockState(top).is(Blocks.BEDROCK)&&level.getBlockState(open).isAir()&&budget.remaining()==10,"absolute min/max bedrock seal never modified");
+            }
+            // Explicit surface path: natural-height rise and drop. For maximum height, an attempted rise is outside the world.
+            for(int direction:new int[]{1,-1}) {
+                if(y+1<level.getMaxBuildHeight())level.setBlock(top.above(),Blocks.AIR.defaultBlockState(),2);
+                int[][] natural=new int[18][18];for(int[] row:natural)Arrays.fill(row,y+1+direction);natural[9][9]=y+1;
+                var progress=new ChunkSmoothing.ChunkProgress(natural,protectedColumns);var budget=new TickWriteBudget(10);
+                for(int i=0;i<300&&!progress.surfaceDone();i++)ChunkSmoothing.stepSurfaceColumn(level,chunk,pos,progress,budget);
+                helper.assertTrue(level.getBlockState(top).is(Blocks.BEDROCK),"surface bedrock backing must stay full");
+                if(!boundary&&direction==1)helper.assertTrue(level.getBlockState(top.above()).is(layered)&&budget.remaining()==9,"surface bedrock rise adds just one anchored layer");
+                else helper.assertTrue(budget.remaining()==10,"boundary/drop cannot write any bedrock layer");
+            }
+        }
     }
 
     /**

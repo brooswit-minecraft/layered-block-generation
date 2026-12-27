@@ -675,6 +675,7 @@ public final class ChunkSmoothing {
             boolean isSnow = topState.is(Blocks.SNOW);
             LayeredBlock layered = isSnow ? LayeredSlopesMod.LAYERED_SNOW_BLOCK.get() : SmoothMaterials.layeredFor(topState.getBlock());
             SmoothColumnRules.TopKind kind = layered == null ? SmoothColumnRules.TopKind.NONE
+                    : topState.is(Blocks.BEDROCK) ? SmoothColumnRules.TopKind.BEDROCK
                     : isSnow ? SmoothColumnRules.TopKind.SNOW
                     : topState.is(Blocks.GRASS_BLOCK) || topState.is(Blocks.MYCELIUM) || topState.is(Blocks.PODZOL) ? SmoothColumnRules.TopKind.GRASSY
                     : SmoothColumnRules.TopKind.PLAIN;
@@ -1367,7 +1368,8 @@ public final class ChunkSmoothing {
         BlockPos top = new BlockPos(x, center.topSolidY(), z);
         BlockState topState = chunk.getBlockState(top);
         LayeredBlock layered = SmoothMaterials.layeredFor(topState.getBlock());
-        SmoothColumnRules.TopKind kind = layered == null ? SmoothColumnRules.TopKind.NONE : SmoothColumnRules.TopKind.PLAIN;
+        SmoothColumnRules.TopKind kind = layered == null ? SmoothColumnRules.TopKind.NONE
+                : topState.is(Blocks.BEDROCK) ? SmoothColumnRules.TopKind.BEDROCK : SmoothColumnRules.TopKind.PLAIN;
         BlockPos openSide = new BlockPos(x, CaveTransitionMath.orient(centerOriented, ceiling), z);
         BlockPos supportSide = new BlockPos(x, CaveTransitionMath.orient(centerOriented - 2, ceiling), z);
         boolean coverIsAir = openSide.getY() == maxY || chunk.getBlockState(openSide).isAir();

@@ -20,7 +20,7 @@ later upload.
 ## Before the first page
 
 - [ ] The release exists on GitHub and is the one to list.
-- [x] Layered Blocks 0.4.0 or newer is on Nexus, as this mod needs: [mod 1624](https://www.nexusmods.com/minecraft/mods/1624) has 0.8.0.
+- [ ] Verify Layered Blocks 0.9.0 or newer is listed on Nexus before uploading this release: [mod 1624](https://www.nexusmods.com/minecraft/mods/1624). The previous verified listing was 0.8.0.
 - [ ] It is 0.6.0 or newer, so the `/smoothslopes debug` test commands aren't in it. See
       `docs/curseforge-publishing.md`.
 - [ ] The account's owner has read Nexus's terms and [file submission guidelines][rules].
@@ -43,7 +43,7 @@ the points below.
 
 - [ ] Game: Minecraft. Name: Layered Block Generation. Version: the same as on GitHub.
 - [ ] Near the top, say "Minecraft 1.21.1, NeoForge 21.1.250 or newer", and to install it on the server and every client.
-- [ ] Required mods: Layered Blocks 0.4.0 or newer, as a Nexus requirement: mod 1624. Don't upload its
+- [ ] Required mods: Layered Blocks 0.9.0 or newer, as a Nexus requirement: mod 1624. Don't upload its
       jar here.
 - [ ] Say that smoothing is on by default, only changes newly generated chunks, and is switched with
       `worldgenSmoothing` in `smoothslopes-server.toml`.

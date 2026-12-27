@@ -114,4 +114,18 @@ class SmoothColumnRulesTest {
     void unsupportedBelowBlocksTheColumn() {
         assertEquals(Outcome.BLOCKED, SmoothColumnRules.plan(TopKind.PLAIN, true, false, SURFACE, new Cell(SURFACE, 10)).outcome());
     }
+    @Test
+    void bedrockOnlyRisesOverFullBackingAndNeverDrops() {
+        for(int n=1;n<16;n++) {
+            assertEquals(new Plan(Outcome.RISE,n),SmoothColumnRules.plan(TopKind.BEDROCK,true,true,SURFACE,new Cell(SURFACE,n)));
+            assertEquals(Outcome.BLOCKED,SmoothColumnRules.plan(TopKind.BEDROCK,true,true,SURFACE,new Cell(SURFACE-1,n)).outcome());
+        }
+        assertEquals(Outcome.BLOCKED,SmoothColumnRules.plan(TopKind.BEDROCK,true,true,SURFACE,new Cell(SURFACE-1,0)).outcome());
+        assertEquals(Outcome.BLOCKED,SmoothColumnRules.plan(TopKind.BEDROCK,false,true,SURFACE,new Cell(SURFACE,8)).outcome());
+        assertEquals(Outcome.BLOCKED,SmoothColumnRules.plan(TopKind.BEDROCK,true,false,SURFACE,new Cell(SURFACE,8)).outcome());
+        assertFalse(SmoothColumnRules.canInspectTop(-64,false,-64,320));
+        assertFalse(SmoothColumnRules.canInspectTop(319,true,-64,320));
+        assertTrue(SmoothColumnRules.layerBlocked(Outcome.RISE,319,320,-64,320,y->false));
+    }
+
 }
