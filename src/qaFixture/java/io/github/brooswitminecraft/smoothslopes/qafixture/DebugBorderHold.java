@@ -1,4 +1,4 @@
-package io.github.brooswitminecraft.smoothslopes;
+package io.github.brooswitminecraft.smoothslopes.qafixture;
 
 import java.util.Map;
 import java.util.Set;
@@ -6,7 +6,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A live test fixture for the underground pass's border deferral (MINECRAFT-630 review
- * 6415823257). Off unless an operator turns it on with {@code /smoothslopes debug hold}.
+ * 6415823257). Only in the QA fixture mod, and off unless an operator turns it on with {@code
+ * /smoothslopes debug hold}.
  *
  * <p>In normal play a neighbouring chunk is usually ready by the time a deep floor or ceiling on
  * the edge is smoothed, so a deferral can't be produced on purpose. While a chunk is held here,
@@ -18,11 +19,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>MINECRAFT-630 review 6415969328: every hold belongs to one level (in play, the {@code
  * ServerLevel} the command ran in, compared by identity), so a hold in one dimension never
  * applies to another, and a world opened later in the same process starts with nothing held.
- * {@link SmoothSlopesListener#onLevelUnload} also calls {@link #forget} so a level's holds don't
+ * {@link SmoothSlopesQaFixtureMod} also calls {@link #forget} on level unload so a level's holds don't
  * outlive it. The level is an {@code Object} here so this stays free of Minecraft types and
  * unit-testable.
  */
-final class DebugBorderHold {
+public final class DebugBorderHold {
     private static final class Holds {
         volatile boolean all;
         final Set<Long> chunks = ConcurrentHashMap.newKeySet();
@@ -33,8 +34,28 @@ final class DebugBorderHold {
     private DebugBorderHold() {
     }
 
-    /** Whether the underground pass must treat this chunk of {@code level} as not ready. */
-    static boolean holds(Object level, int chunkX, int chunkZ) {
+    /**
+     * Whether an underground write at local column {@code (dx, dz)} of a chunk must wait: true when
+     * a neighbouring chunk within two blocks of that column, the ones the mod itself checks, is held.
+     */
+    public static boolean holdsNeighbour(Object level, int chunkX, int chunkZ, int dx, int dz) {
+        if (HOLDS.isEmpty()) {
+            return false;
+        }
+        for (int a = -2; a <= 2; a++) {
+            for (int b = Math.abs(a) - 2; b <= 2 - Math.abs(a); b++) {
+                int x = Math.floorDiv(dx + a, 16);
+                int z = Math.floorDiv(dz + b, 16);
+                if ((x != 0 || z != 0) && holds(level, chunkX + x, chunkZ + z)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether this chunk of {@code level} is held. */
+    public static boolean holds(Object level, int chunkX, int chunkZ) {
         if (HOLDS.isEmpty()) {
             return false;
         }

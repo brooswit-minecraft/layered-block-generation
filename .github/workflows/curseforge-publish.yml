@@ -1,0 +1,80 @@
+# Checks one existing Layered Block Generation GitHub release and, only when asked, sends its jar to CurseForge.
+#
+# Run by hand only. No release and no other workflow starts it, so a new GitHub release never goes to
+# CurseForge by itself. The file is the GitHub release's own jar, downloaded here and checked against
+# GitHub's digest; nothing is built.
+#
+# With `send` off (the default) it only checks and prints what would be sent, and never contacts
+# CurseForge. With `send` on it stops unless distribution.properties says curseforge_publishing=enabled
+# with a project ID and slug, every mod the jar requires has a verified CurseForge project in
+# scripts/curseforge_release.py, and the run is on main. The upload then waits for the `curseforge`
+# environment's required reviewer. The token is that environment's secret and is set on one step only.
+#
+# Setup and what each person does: docs/curseforge-publishing.md.
+name: CurseForge publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing GitHub release, without the leading v (e.g. 0.5.1)
+        required: true
+        type: string
+      send:
+        description: Send it to CurseForge after approval. Leave off to only check the release.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layered-block-generation-curseforge
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.plan.outputs.sha256 }}
+      sendable: ${{ steps.plan.outputs.sendable }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_release.sh "$VERSION" release
+
+      - name: Check the release and show what would be sent
+        id: plan
+        run: python3 scripts/curseforge_release.py plan release/release.json release
+
+      - name: Refuse to send while CurseForge publishing is off or a required mod has no project
+        if: inputs.send && (steps.plan.outputs.sendable != 'true' || github.ref != 'refs/heads/main')
+        run: |
+          echo "::error::Nothing was sent to CurseForge. Sending needs curseforge_publishing=enabled in distribution.properties, a verified CurseForge project for every required mod, and a run on main."
+          exit 1
+
+  send:
+    needs: plan
+    if: inputs.send && needs.plan.outputs.sendable == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: curseforge
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/download_release.sh "$VERSION" release
+
+      # Repeats every check, and stops if the jar isn't the one shown before approval.
+      - name: Send the jar to CurseForge
+        env:
+          APPROVED_SHA256: ${{ needs.plan.outputs.sha256 }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: python3 scripts/curseforge_release.py send release/release.json release

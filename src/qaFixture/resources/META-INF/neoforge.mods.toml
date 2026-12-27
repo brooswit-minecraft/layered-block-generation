@@ -1,0 +1,20 @@
+# Test-only fixture mod for QA and CI boot checks. Built into build/fixtures, never released.
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="smoothslopes_qa_fixture"
+version="${mod_version}"
+displayName="Layered Block Generation QA test fixture"
+description='''Test-only operator commands that hold underground smoothing at chunk borders and show what is waiting. Not part of Layered Block Generation and never released.'''
+
+[[mixins]]
+config="smoothslopes_qa_fixture.mixins.json"
+
+[[dependencies.smoothslopes_qa_fixture]]
+    modId="smoothslopes"
+    type="required"
+    versionRange="[${mod_version}]"
+    ordering="AFTER"
+    side="BOTH"

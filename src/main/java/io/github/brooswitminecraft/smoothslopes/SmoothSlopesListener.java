@@ -131,7 +131,6 @@ public final class SmoothSlopesListener {
             PENDING.remove(serverLevel);
             DEFERRED.remove(serverLevel);
             ChunkSmoothing.forgetLevel(serverLevel);
-            DebugBorderHold.forget(serverLevel);
         }
     }
 

@@ -162,3 +162,10 @@ Every PR that touches `src/` must add exactly one fragment under
 `changelog.d/` (see `changelog.d/README.md`). Pushing to `main` with new
 fragments tags a GitHub release automatically; nothing is committed back by
 hand.
+
+## CurseForge and Nexus Mods
+
+GitHub releases are the original; other sites only get the same jar. CurseForge publishing is prepared but
+off (`curseforge_publishing=disabled` in `distribution.properties`), and it never starts by itself: see
+[docs/curseforge-publishing.md](docs/curseforge-publishing.md). Nexus Mods is done by hand with
+[docs/nexus-release-checklist.md](docs/nexus-release-checklist.md).

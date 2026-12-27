@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "io.github.brooswitminecraft.smoothslopes.qafixture.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["ChunkSmoothingHoldMixin", "ChunkSmoothingInvoker"],
+  "injectors": {"defaultRequire": 1}
+}
