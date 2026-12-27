@@ -1,0 +1,10 @@
+{
+  "values": {
+    "secondmod:ash_block": "secondmod:layered_ash",
+    "secondmod:slag_block": "secondmod:layered_slag",
+    "secondmod:dust_block": {
+      "block": "secondmod:layered_dust",
+      "layers": 15
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# Test-only mod for scripts/check_second_mod.py. Built into build/second-mod, never released.
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="secondmod"
+version="0.0.0"
+displayName="Second mod for Layered Block Generation's tests"
+
+[[dependencies.secondmod]]
+    modId="layeredslopes"
+    type="required"
+    versionRange="[0.0.0,)"
+    ordering="AFTER"
+    side="BOTH"

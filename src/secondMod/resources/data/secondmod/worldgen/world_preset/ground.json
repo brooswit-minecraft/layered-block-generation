@@ -1,0 +1,58 @@
+{
+  "dimensions": {
+    "minecraft:overworld": {
+      "type": "minecraft:overworld",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "secondmod:mixed",
+        "biome_source": {
+          "type": "minecraft:fixed",
+          "biome": "secondmod:ground"
+        }
+      }
+    },
+    "secondmod:stone": {
+      "type": "minecraft:overworld",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "secondmod:stone",
+        "biome_source": {
+          "type": "minecraft:fixed",
+          "biome": "secondmod:ground"
+        }
+      }
+    },
+    "secondmod:natural": {
+      "type": "minecraft:overworld",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "secondmod:natural",
+        "biome_source": {
+          "type": "minecraft:fixed",
+          "biome": "secondmod:ground"
+        }
+      }
+    },
+    "minecraft:the_nether": {
+      "type": "minecraft:the_nether",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "minecraft:nether",
+        "biome_source": {
+          "type": "minecraft:multi_noise",
+          "preset": "minecraft:nether"
+        }
+      }
+    },
+    "minecraft:the_end": {
+      "type": "minecraft:the_end",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "minecraft:end",
+        "biome_source": {
+          "type": "minecraft:the_end"
+        }
+      }
+    }
+  }
+}

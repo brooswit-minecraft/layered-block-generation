@@ -44,8 +44,12 @@ def install(root, version, properties):
                    stdout=subprocess.DEVNULL, timeout=600)
     (root / "eula.txt").write_text("eula=true\n")
     (root / "user_jvm_args.txt").write_text("-Xmx2G\n")
-    (root / "server.properties").write_text("".join(f"{key}={value}\n" for key, value in properties.items()))
+    write_properties(root, properties)
     (root / "mods").mkdir()
+
+
+def write_properties(root, properties):
+    (Path(root) / "server.properties").write_text("".join(f"{key}={value}\n" for key, value in properties.items()))
 
 
 def set_mods(root, *jars):
