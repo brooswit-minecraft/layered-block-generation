@@ -512,7 +512,7 @@ public final class GentleSlopeGameTests {
     }
 
     /** A chunk of plain stone that is not part of the level. {@code height} takes world columns. */
-    private static LevelChunk land(ServerLevel level, ChunkPos pos, IntBinaryOperator height) {
+    static LevelChunk land(ServerLevel level, ChunkPos pos, IntBinaryOperator height) {
         LevelChunk chunk = new LevelChunk(level, pos);
         for (int x = 0; x < 16; x++) for (int z = 0; z < 16; z++) {
             int h = height.applyAsInt(pos.getMinBlockX() + x, pos.getMinBlockZ() + z);
@@ -522,11 +522,11 @@ public final class GentleSlopeGameTests {
         return chunk;
     }
 
-    private static void set(LevelChunk chunk, int x, int y, int z, BlockState state) {
+    static void set(LevelChunk chunk, int x, int y, int z, BlockState state) {
         chunk.getSection(chunk.getSectionIndex(y)).setBlockState(x, y & 15, z, state);
     }
 
-    private static void prime(LevelChunk chunk) {
+    static void prime(LevelChunk chunk) {
         Heightmap.primeHeightmaps(chunk, EnumSet.of(Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.MOTION_BLOCKING));
     }
 

@@ -152,6 +152,7 @@ public final class SmoothSlopesListener {
             ChunkPos pos = new ChunkPos(section.x(), section.z());
             if (!ChunkSmoothing.mightBeLoaded(serverLevel, pos.x, pos.z)) {
                 deferred.computeIfAbsent(pos, ignored -> ConcurrentHashMap.newKeySet()).add(section);
+                ChunkSmoothing.parked(serverLevel, pos);
                 queue.finish(section);
                 continue;
             }
