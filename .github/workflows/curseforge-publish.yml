@@ -1,80 +1,185 @@
-# Checks one existing Layered Block Generation GitHub release and, only when asked, sends its jar to CurseForge.
+# Sends the jar of a GitHub release to CurseForge. Off until distribution.properties says otherwise.
 #
-# Run by hand only. No release and no other workflow starts it, so a new GitHub release never goes to
-# CurseForge by itself. The file is the GitHub release's own jar, downloaded here and checked against
-# GitHub's digest; nothing is built.
+# It starts when the Release workflow finishes on main, or by hand on main to check or retry one
+# version. (A release made with GitHub's own token doesn't start "release" events, so this follows the
+# Release run instead.) A pull request can't start it. If that run made no release, nothing happens.
 #
-# With `send` off (the default) it only checks and prints what would be sent, and never contacts
-# CurseForge. With `send` on it stops unless distribution.properties says curseforge_publishing=enabled
-# with a project ID and slug, every mod the jar requires has a verified CurseForge project in
-# scripts/curseforge_release.py, and the run is on main. The upload then waits for the `curseforge`
-# environment's required reviewer. The token is that environment's secret and is set on one step only.
+# plan has no secret and never contacts CurseForge. send runs only while curseforge_publishing=enabled,
+# in the `curseforge` environment, and is the only job that can read its token. Every job runs the commit
+# this run started from. send stops if anything differs from what plan checked, or if main has since been
+# switched off, points elsewhere or has other publishing code.
 #
-# Setup and what each person does: docs/curseforge-publishing.md.
+# CurseForge can't list a project's files, so each upload is recorded as a GitHub deployment. A sent
+# version is never sent again, and one with an unclear end waits for a person: see `found` below.
+# Nexus has its own workflow, so either can fail or be retried alone. Setup: docs/publishing-setup.md.
 name: CurseForge publish
 
 on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
-        description: Existing GitHub release, without the leading v (e.g. 0.5.1)
+        description: Existing GitHub release, without the leading v (e.g. 1.2.3)
         required: true
         type: string
       send:
-        description: Send it to CurseForge after approval. Leave off to only check the release.
+        description: Send it to CurseForge. Leave off to only check the release.
         type: boolean
         default: false
+      found:
+        description: Only to record what the project's Files page shows for this version. Sends nothing.
+        type: choice
+        options: [nothing, sent, not-sent]
+        default: nothing
 
-permissions:
-  contents: read
-
-concurrency:
-  group: layered-block-generation-curseforge
-  cancel-in-progress: false
-
-env:
-  VERSION: ${{ inputs.version }}
+permissions: {}
 
 jobs:
   plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.found == 'nothing' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: read
     outputs:
+      version: ${{ steps.find.outputs.version }}
       sha256: ${{ steps.plan.outputs.sha256 }}
-      sendable: ${{ steps.plan.outputs.sendable }}
+      plan: ${{ steps.plan.outputs.plan }}
+      send: ${{ steps.find.outputs.send == 'true' && steps.plan.outputs.enabled == 'true' && steps.record.outputs.state == 'clear' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Download the GitHub release
+      - name: Find the release this run is about
+        id: find
         env:
           GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/distribution.py find
+
+      - name: Download the GitHub release
+        if: steps.find.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.find.outputs.version }}
         run: bash scripts/download_release.sh "$VERSION" release
 
       - name: Check the release and show what would be sent
         id: plan
+        if: steps.find.outputs.version != ''
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
         run: python3 scripts/curseforge_release.py plan release/release.json release
 
-      - name: Refuse to send while CurseForge publishing is off or a required mod has no project
-        if: inputs.send && (steps.plan.outputs.sendable != 'true' || github.ref != 'refs/heads/main')
+      - name: Look up earlier uploads of this version
+        id: record
+        if: steps.find.outputs.send == 'true' && steps.plan.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.find.outputs.version }}
+          SHA256: ${{ steps.plan.outputs.sha256 }}
+        run: python3 scripts/upload_record.py curseforge check
+
+      - name: Refuse to send by hand while CurseForge publishing is off
+        if: inputs.send && steps.plan.outputs.enabled != 'true'
         run: |
-          echo "::error::Nothing was sent to CurseForge. Sending needs curseforge_publishing=enabled in distribution.properties, a verified CurseForge project for every required mod, and a run on main."
+          echo "::error::Nothing was sent to CurseForge. distribution.properties says curseforge_publishing=disabled."
           exit 1
 
   send:
     needs: plan
-    if: inputs.send && needs.plan.outputs.sendable == 'true' && github.ref == 'refs/heads/main'
+    if: needs.plan.outputs.send == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: curseforge
+    permissions:
+      contents: read
+      deployments: write
+    concurrency:
+      group: curseforge-upload-${{ needs.plan.outputs.version }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
 
       - name: Download the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/download_release.sh "$VERSION" release
 
-      # Repeats every check, and stops if the jar isn't the one shown before approval.
-      - name: Send the jar to CurseForge
+      # The code above is the commit the plan was checked with. This looks at main as it is now, only to
+      # read it: sending must still be on, to the same place, and the publishing code must be unchanged.
+      - name: Get main as it is now
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          path: main-now
+          persist-credentials: false
+
+      - name: Stop unless main still allows this
+        run: python3 scripts/distribution.py current curseforge main-now
+
+      # Looks again for an earlier upload, then records this one before anything is sent.
+      - name: Record that the upload starts
+        id: start
         env:
-          APPROVED_SHA256: ${{ needs.plan.outputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.plan.outputs.sha256 }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: python3 scripts/upload_record.py curseforge start
+
+      # Repeats every check, and stops if the project, jar, metadata or code isn't what plan checked.
+      - name: Send the jar to CurseForge
+        id: send
+        env:
+          APPROVED_PLAN: ${{ needs.plan.outputs.plan }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
         run: python3 scripts/curseforge_release.py send release/release.json release
+
+      - name: Record how the upload ended
+        if: always() && steps.start.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT: ${{ steps.start.outputs.deployment }}
+          OUTCOME: ${{ steps.send.outputs.outcome }}
+          FILE_ID: ${{ steps.send.outputs.file_id }}
+        run: python3 scripts/upload_record.py curseforge finish
+
+  # Writes down what a person saw on CurseForge. Sends nothing and has no CurseForge token.
+  settle:
+    if: github.event_name == 'workflow_dispatch' && inputs.found != 'nothing' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    # Waits for a send that is still running, so its upload isn't settled under it.
+    concurrency:
+      group: curseforge-upload-${{ inputs.version }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Record what is on CurseForge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          FOUND: ${{ inputs.found }}
+        run: |
+          bash scripts/download_release.sh "$VERSION" release
+          SHA256=$(sha256sum "release/$(python3 scripts/distribution.py jar "$VERSION")" | cut -d' ' -f1)
+          export SHA256
+          python3 scripts/upload_record.py curseforge settle

@@ -10,31 +10,53 @@
 Usage: python3 scripts/check_shipped_commands.py <mod jar> --qa-fixture <jar> --layered-blocks <jar>
 """
 import argparse
+from dataclasses import dataclass
 import tempfile
 import time
 from pathlib import Path
 
 import neoforge_server as neoforge
 
-TEST_COMMANDS = [f"smoothslopes debug {name}" for name in ("status", "hold all", "hold 0 0", "release")]
-STATUS = r"(\d+) chunk\(s\) still smoothing .*?(\d+) underground write\(s\) waiting"
+TEST_COMMANDS = [f"smoothslopes debug {name}" for name in ("status", "hold all", "hold 0 0", "release", "cohort 0 0 15 15")]
 # Two areas of 8 x 8 chunks, far from spawn and from each other, so each is new when it is loaded.
 FIRST_AREA = "2000 2000 2127 2127"
 SECOND_AREA = "4000 4000 4127 4127"
 
 
-def waiting(server):
-    return int(server.run("smoothslopes debug status", STATUS).group(2))
+COHORT = r"QA cohort held=(\d+) early=(\d+) landed=(\d+) released=(true|false)"
 
 
-def wait_until(server, what, done, seconds=240):
+@dataclass(frozen=True)
+class Cohort:
+    held: int
+    early: int
+    landed: int
+    released: bool
+
+    @classmethod
+    def from_match(cls, match):
+        held, early, landed, released = match.groups()
+        result = cls(int(held), int(early), int(landed), released == "true")
+        if result.early or result.landed > result.held or (not result.released and result.landed):
+            raise RuntimeError(f"Invalid exact held cohort: {result}")
+        return result
+
+
+def cohort_status(server):
+    return Cohort.from_match(server.run(f"smoothslopes debug cohort {SECOND_AREA}", COHORT))
+
+
+def wait_until(server, what, released, done, minimum_held=0, frozen_held=None, seconds=240):
     deadline = time.monotonic() + seconds
     while True:
-        count = waiting(server)
-        if done(count):
-            return count
+        result = cohort_status(server)
+        if result.released != released or result.held < minimum_held or (
+                frozen_held is not None and result.held != frozen_held):
+            raise RuntimeError(f"Held cohort changed unexpectedly: {result}")
+        if done(result):
+            return result
         if time.monotonic() > deadline:
-            raise RuntimeError(f"Not within {seconds} seconds: {what} (waiting writes: {count})")
+            raise RuntimeError(f"Not within {seconds} seconds: {what} ({result})")
         time.sleep(3)
 
 
@@ -68,10 +90,18 @@ def main():
         with neoforge.Server(root) as server:
             server.run("smoothslopes debug hold all", r"Holding every chunk")
             server.run(f"forceload add {SECOND_AREA}", r"[Mm]arked \d+ chunks", 120)
-            held = wait_until(server, "a hold makes underground writes wait", lambda count: count >= 20)
+            held = wait_until(server, "a hold makes fully ready underground writes wait",
+                              False, lambda cohort: cohort.held >= 20)
             server.run("smoothslopes debug release", r"Released the hold on every chunk")
-            left = wait_until(server, "ending the hold lets writes through", lambda count: count < held // 2)
-        print(f"Verified: {held} underground writes waited during the hold, {left} after it ended", flush=True)
+            # The release can freeze more held writes discovered between the last poll and
+            # the command. Freeze the exact set size now; after this it may not change.
+            frozen = wait_until(server, "release freezes the held cohort", True, lambda _: True,
+                                minimum_held=held.held)
+            landed = wait_until(server, "ending the hold lets those same writes land", True,
+                                lambda cohort: cohort.landed > cohort.held // 2,
+                                frozen_held=frozen.held)
+        print(f"Verified: {frozen.held} fully-ready underground writes waited during the hold, "
+              f"{landed.landed} of those same writes landed after it ended", flush=True)
 
 
 if __name__ == "__main__":

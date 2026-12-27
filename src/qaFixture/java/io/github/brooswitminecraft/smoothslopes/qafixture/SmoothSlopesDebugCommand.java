@@ -48,7 +48,13 @@ final class SmoothSlopesDebugCommand {
                                         .then(Commands.argument("z", IntegerArgumentType.integer())
                                                 .executes(SmoothSlopesDebugCommand::holdChunk))))
                         .then(Commands.literal("release").executes(SmoothSlopesDebugCommand::release))
-                        .then(Commands.literal("status").executes(SmoothSlopesDebugCommand::status))));
+                        .then(Commands.literal("status").executes(SmoothSlopesDebugCommand::status))
+                        .then(Commands.literal("cohort")
+                                .then(Commands.argument("minX", IntegerArgumentType.integer())
+                                .then(Commands.argument("minZ", IntegerArgumentType.integer())
+                                .then(Commands.argument("maxX", IntegerArgumentType.integer())
+                                .then(Commands.argument("maxZ", IntegerArgumentType.integer())
+                                        .executes(SmoothSlopesDebugCommand::cohort))))))));
     }
 
     private static int holdAll(CommandContext<CommandSourceStack> context) {
@@ -82,6 +88,16 @@ final class SmoothSlopesDebugCommand {
         ServerLevel level = context.getSource().getLevel();
         return report(context, level.dimension().location() + ": holding " + DebugBorderHold.describe(level) + "; "
                 + ChunkSmoothingInvoker.pendingReport(level, STATUS_LIST_LIMIT));
+    }
+
+    /** One response (not a duplicate log line) for the CI console oracle. */
+    private static int cohort(CommandContext<CommandSourceStack> context) {
+        var counts = DebugBorderHold.cohort(context.getSource().getLevel(),
+                IntegerArgumentType.getInteger(context, "minX"), IntegerArgumentType.getInteger(context, "minZ"),
+                IntegerArgumentType.getInteger(context, "maxX"), IntegerArgumentType.getInteger(context, "maxZ"));
+        context.getSource().sendSuccess(() -> Component.literal("QA cohort held=" + counts.held()
+                + " early=" + counts.early() + " landed=" + counts.landed() + " released=" + counts.released()), false);
+        return 1;
     }
 
     private static int report(CommandContext<CommandSourceStack> context, String message) {

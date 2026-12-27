@@ -29,7 +29,23 @@ public final class DebugBorderHold {
         final Set<Long> chunks = ConcurrentHashMap.newKeySet();
     }
 
+    private record Transition(int x, int y, int z, boolean ceiling) {
+        boolean in(int minX, int minZ, int maxX, int maxZ) {
+            return minX <= x && x <= maxX && minZ <= z && z <= maxZ;
+        }
+    }
+
+    private static final class Cohort {
+        final Set<Transition> held = ConcurrentHashMap.newKeySet();
+        final Set<Transition> early = ConcurrentHashMap.newKeySet();
+        final Set<Transition> landed = ConcurrentHashMap.newKeySet();
+        boolean released;
+    }
+
+    record CohortSummary(int held, int early, int landed, boolean released) {}
+
     private static final Map<Object, Holds> HOLDS = new ConcurrentHashMap<>();
+    private static final Map<Object, Cohort> COHORTS = new ConcurrentHashMap<>();
 
     private DebugBorderHold() {
     }
@@ -65,22 +81,49 @@ public final class DebugBorderHold {
 
     /** Holds every chunk of {@code level} until {@link #release}. */
     static void holdAll(Object level) {
+        if (!HOLDS.containsKey(level)) COHORTS.put(level, new Cohort());
         HOLDS.computeIfAbsent(level, l -> new Holds()).all = true;
     }
 
     /** Holds one chunk of {@code level} until {@link #release}. */
     static void hold(Object level, int chunkX, int chunkZ) {
+        if (!HOLDS.containsKey(level)) COHORTS.put(level, new Cohort());
         HOLDS.computeIfAbsent(level, l -> new Holds()).chunks.add(key(chunkX, chunkZ));
     }
 
     /** Ends every hold in {@code level}. */
     static void release(Object level) {
         HOLDS.remove(level);
+        Cohort cohort = COHORTS.get(level);
+        if (cohort != null) cohort.released = true;
+    }
+
+    /** Called only at a production DEFERRED/APPLIED event, using actual non-forcing readiness. */
+    public static void observe(Object level, int x, int y, int z, boolean ceiling,
+            String event, boolean heldDependency, boolean realReady) {
+        Cohort cohort = COHORTS.get(level);
+        if (cohort == null) return;
+        Transition key = new Transition(x, y, z, ceiling);
+        if ("DEFERRED".equals(event) && !cohort.released && heldDependency && realReady)
+            cohort.held.add(key);
+        if ("APPLIED".equals(event) && cohort.held.contains(key))
+            (cohort.released ? cohort.landed : cohort.early).add(key);
+    }
+
+    static CohortSummary cohort(Object level, int minX, int minZ, int maxX, int maxZ) {
+        Cohort cohort = COHORTS.get(level);
+        if (cohort == null) return new CohortSummary(0, 0, 0, false);
+        return new CohortSummary(
+                (int) cohort.held.stream().filter(t -> t.in(minX, minZ, maxX, maxZ)).count(),
+                (int) cohort.early.stream().filter(t -> t.in(minX, minZ, maxX, maxZ)).count(),
+                (int) cohort.landed.stream().filter(t -> t.in(minX, minZ, maxX, maxZ)).count(),
+                cohort.released);
     }
 
     /** Drops everything held for {@code level}; called when that level unloads. */
     static void forget(Object level) {
         HOLDS.remove(level);
+        COHORTS.remove(level);
     }
 
     /** A short description of what is held in {@code level}, for command feedback. */

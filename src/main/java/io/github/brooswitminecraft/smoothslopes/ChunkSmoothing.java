@@ -45,7 +45,7 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * reaches biomes a datapack explicitly tags (vanilla's own three dimension-category tags, or
  * whatever a mod's own biomes carry). That left a custom/private dimension whose biomes carry none
  * of those tags unsmoothed, which the ticket requires covering. {@link SmoothSlopesListener}'s
- * {@code ChunkEvent.Load}/tick hook calls {@link #smooth} unconditionally for every freshly
+ * {@code ChunkEvent.Load}/tick hook calls {@link #smoothSection} unconditionally for every freshly
  * generated chunk instead, so biome/dimension tagging no longer matters at all.
  *
  * <p>It leaves a column alone unless the surface is plain natural ground: the top block must have
@@ -97,7 +97,7 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
  * one Y examined (during the halo scan, {@link #stepHaloColumn}) or one transition smoothed
  * (during interior smoothing, {@link #stepInteriorColumn}) per unit of {@link #CHUNK_STEP_BUDGET},
  * persisting exactly where it left off -- inside a column, not just between columns -- in
- * {@link ChunkProgress}. {@link #smooth} returns {@code false} ("not yet done") until every halo
+ * {@link ChunkProgress}. {@link #smoothSection} returns an unfinished status until every halo
  * column is scanned and every interior transition smoothed.
  *
  * <p>A not-done chunk must also not simply be re-queued into the SAME tick's active queue --
@@ -129,7 +129,7 @@ public final class ChunkSmoothing {
     /**
      * How many steps of this chunk's work -- one surface column written ({@link #stepSurfaceColumn}),
      * one cave-scan step ({@link #stepHaloColumn}), or one interior transition smoothed
-     * ({@link #stepInteriorColumn}) -- {@link #smooth} does per call. Each unit is one block write,
+     * ({@link #stepInteriorColumn}) -- {@link #smoothSection} does per call. Each unit is one block write,
      * one already-found transition's write decision, or one cave-scan step -- never a whole
      * column. A cave-scan step reads one Y, or reads on down to the bottom of its own 16-block
      * section while the first half of this tick's shared time window lasts (reads only; see
@@ -201,11 +201,28 @@ public final class ChunkSmoothing {
         return WRITE_BUDGET_THIS_TICK.forKey(level);
     }
 
-    /** Per-level, per-chunk smoothing progress, surviving across multiple {@link #smooth} calls. */
-    private static final Map<ServerLevel, Map<ChunkPos, ChunkProgress>> CHUNK_PROGRESS = new ConcurrentHashMap<>();
+    /** Per-level, per-chunk smoothing progress, surviving across multiple {@link #smoothSection} calls. */
+    private static final Map<ServerLevel, Map<ChunkPos, ChunkPlan>> CHUNK_PROGRESS = new ConcurrentHashMap<>();
+
+    /** Shared natural surface/structure snapshot; section cursors and cave halos are allocated lazily. */
+    private static final class ChunkPlan {
+        final int[][] natural;
+        final List<StructureBounds> structures;
+        final int highestSurface;
+        final Map<Integer, ChunkProgress> sections = new java.util.HashMap<>();
+        final Map<Long, Boolean> originalSolidity = new java.util.HashMap<>();
+        int finished;
+
+        ChunkPlan(ChunkProgress initial) {
+            natural = initial.natural;
+            structures = initial.structures;
+            highestSurface = java.util.Arrays.stream(natural).flatMapToInt(java.util.Arrays::stream)
+                    .max().orElse(Integer.MIN_VALUE);
+        }
+    }
 
     /**
-     * A chunk's full smoothing state between budgeted {@link #smooth} calls: the structure bounds
+     * A section's smoothing state between budgeted {@link #smoothSection} calls: the structure bounds
      * and natural heights resolved once on the chunk's first visit (both read-only and cheap), the
      * resumable surface-column cursor (phase 0), the 18x18 halo's cave-transition lists (filled in
      * as each halo column's own scan finishes, phase A) with its own resumable cursor, and the
@@ -218,6 +235,9 @@ public final class ChunkSmoothing {
     static final class ChunkProgress {
         final int[][] natural;
         final List<StructureBounds> structures;
+        final int sectionMinY;
+        final int sectionMaxY;
+        final ChunkPlan plan;
         @SuppressWarnings("unchecked")
         final List<Transition>[][] halo = new List[HALO_SIZE][HALO_SIZE];
 
@@ -279,9 +299,22 @@ public final class ChunkSmoothing {
         final Map<Long, PendingTransitions.Pending> deferredInterior = new java.util.HashMap<>();
 
         ChunkProgress(int[][] natural, List<StructureBounds> structures) {
+            this(natural, structures, Integer.MIN_VALUE, Integer.MAX_VALUE, null);
+        }
+
+        ChunkProgress(int[][] natural, List<StructureBounds> structures, int minY, int maxY) {
+            this(natural, structures, minY, maxY, null);
+        }
+
+        private ChunkProgress(int[][] natural, List<StructureBounds> structures, int minY, int maxY, ChunkPlan plan) {
             this.natural = natural;
             this.structures = structures;
+            this.sectionMinY = minY;
+            this.sectionMaxY = maxY;
+            this.plan = plan;
         }
+
+        boolean owns(int y) { return y >= sectionMinY && y <= sectionMaxY; }
 
         private int haloTransitionCount(int col) {
             return halo[col / 16 + 1][col % 16 + 1].size();
@@ -307,12 +340,12 @@ public final class ChunkSmoothing {
      * thread, like every other access to this progress.
      */
     static String pendingReport(ServerLevel level, int limit) {
-        Map<ChunkPos, ChunkProgress> levelProgress = CHUNK_PROGRESS.getOrDefault(level, Map.of());
+        Map<ChunkPos, ChunkPlan> levelProgress = CHUNK_PROGRESS.getOrDefault(level, Map.of());
         int surface = 0;
         int halo = 0;
         int interior = 0;
         List<PendingTransitions.Pending> pending = new ArrayList<>();
-        for (ChunkProgress progress : levelProgress.values()) {
+        for (ChunkPlan plan : levelProgress.values()) for (ChunkProgress progress : plan.sections.values()) {
             if (!progress.surfaceDone()) {
                 surface++;
             } else if (!progress.haloDone()) {
@@ -331,26 +364,36 @@ public final class ChunkSmoothing {
         WRITE_BUDGET_THIS_TICK.forget(level);
     }
 
-    /** @return whether this chunk's smoothing is now fully done; {@code false} means the caller must call back in later. */
-    public static boolean smooth(ServerLevel level, ChunkPos pos) {
-        if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) {
-            return true;
+    enum SectionResult { DONE, PROGRESS, BLOCKED, SURFACE_FINISHED }
+
+    /** Smooth one natural 16x16x16 source section; its progress survives ticks and chunk reloads. */
+    static SectionResult smoothSection(ServerLevel level, SectionSchedule.Section section, boolean surfaceOnly) {
+        if (!SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) return SectionResult.DONE;
+        ChunkPos pos = new ChunkPos(section.x(), section.z());
+        Map<ChunkPos, ChunkPlan> levelProgress = CHUNK_PROGRESS.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
+        ChunkPlan plan = levelProgress.get(pos);
+        if (plan == null) {
+            ChunkProgress initial = startChunk(level, pos);
+            if (initial == null) return SectionResult.BLOCKED;
+            plan = new ChunkPlan(initial);
+            levelProgress.put(pos, plan);
         }
-        Map<ChunkPos, ChunkProgress> levelProgress = CHUNK_PROGRESS.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
-        ChunkProgress progress = levelProgress.get(pos);
-        if (progress == null) {
-            progress = startChunk(level, pos);
-            if (progress == null) {
-                return false; // own chunk not generation-complete yet, or a referenced structure isn't readable yet: not started, retry later
-            }
-            levelProgress.put(pos, progress);
+        // Empty sky sections cannot own a natural surface or cave transition. They do not need
+        // hundreds of no-op column steps, and need not hold up actual outward propagation.
+        if (section.y() * 16 <= plan.highestSurface) {
+            ChunkPlan shared = plan;
+            ChunkProgress progress = plan.sections.computeIfAbsent(section.y(),
+                    y -> new ChunkProgress(shared.natural, shared.structures, y * 16, y * 16 + 15, shared));
+            boolean advanced = continueChunk(level, pos, progress, surfaceOnly);
+            // In an empty server, make natural ground available across the generated area before
+            // spending the background budget on that same section's cave halo. With a player,
+            // continue and finish the entire nearby section normally.
+            if (surfaceOnly && progress.surfaceDone() && !progress.done()) return SectionResult.SURFACE_FINISHED;
+            if (!progress.done()) return advanced ? SectionResult.PROGRESS : SectionResult.BLOCKED;
+            plan.sections.remove(section.y());
         }
-        continueChunk(level, pos, progress);
-        if (progress.done()) {
-            levelProgress.remove(pos);
-            return true;
-        }
-        return false;
+        if (++plan.finished == level.getMaxSection() - level.getMinSection()) levelProgress.remove(pos);
+        return SectionResult.DONE;
     }
 
     /**
@@ -441,9 +484,9 @@ public final class ChunkSmoothing {
 
     /**
      * Advances this chunk's smoothing by up to {@link #CHUNK_STEP_BUDGET} steps (or until it
-     * finishes, whichever comes first): the surface pass (phase 0, {@link #stepSurfaceColumn})
-     * always finishes completely before the halo scan (phase A) starts, which always finishes
-     * completely before the interior pass (phase B) starts -- so every halo entry an interior
+     * finishes, whichever comes first): this section's surface pass (phase 0, {@link #stepSurfaceColumn})
+     * always finishes before its own halo scan (phase A), which always finishes
+     * before its own interior pass (phase B) -- so every halo entry an interior
      * column's 3x3 window needs is guaranteed already cached, and the surface pass's own target
      * heights never see a half-smoothed neighbour. Surface and interior writes share the same
      * per-level {@link #WRITE_BUDGET_THIS_TICK}. Exhaustion stops the call without advancing
@@ -463,15 +506,16 @@ public final class ChunkSmoothing {
      * currently available, this whole call defers (no steps, no reads, no writes) rather than
      * falling through to a direct level read of a possibly-not-ready chunk.
      */
-    private static void continueChunk(ServerLevel level, ChunkPos pos, ChunkProgress progress) {
+    private static boolean continueChunk(ServerLevel level, ChunkPos pos, ChunkProgress progress, boolean surfaceOnly) {
         ChunkAccess ownChunk = loadedChunkOrNull(level, pos.x, pos.z);
         if (ownChunk == null) {
-            return; // not currently FULL -- defer this chunk's whole resumption to a later tick, untouched
+            return false; // not currently FULL -- defer this chunk's whole resumption to a later tick, untouched
         }
         // loadedChunkOrNull already confirmed this is a LevelChunk (never any other ChunkAccess subtype).
         LevelChunk chunk = (LevelChunk) ownChunk;
         TickWriteBudget tickBudget = WRITE_BUDGET_THIS_TICK.forKey(level);
-        for (int step = 0; step < CHUNK_STEP_BUDGET && !progress.done(); step++) {
+        int step = 0;
+        for (; step < CHUNK_STEP_BUDGET && !progress.done() && (!surfaceOnly || !progress.surfaceDone()); step++) {
             if (!progress.surfaceDone()) {
                 if (!stepSurfaceColumn(level, chunk, pos, progress, tickBudget)) {
                     break; // this column's own whole write cost doesn't fit what remains this tick; resume later, column untouched
@@ -484,6 +528,7 @@ public final class ChunkSmoothing {
                 }
             }
         }
+        return step > 0;
     }
 
     /**
@@ -572,6 +617,7 @@ public final class ChunkSmoothing {
             int z = pos.getMinBlockZ() + dz;
 
             int surface = progress.natural[dx + 1][dz + 1];
+            if (!progress.owns(surface - 1)) return ColumnSweep.StepOutcome.DONE;
             int minY = level.getMinBuildHeight();
             int maxY = level.getMaxBuildHeight();
             if (!SmoothColumnRules.canInspectTop(surface - 1, false, minY, maxY)
@@ -835,7 +881,7 @@ public final class ChunkSmoothing {
      * smoothed); that assumption is dropped here too, so every halo column, border or interior,
      * resolves its own chunk fresh, this same race-proof way, every step.
      */
-    private static void stepHaloColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
+    static void stepHaloColumn(ServerLevel level, ChunkPos pos, ChunkProgress progress, TickWriteBudget tickBudget) {
         int hx = progress.haloColumn / HALO_SIZE;
         int hz = progress.haloColumn % HALO_SIZE;
         int dx = hx - 1;
@@ -843,6 +889,7 @@ public final class ChunkSmoothing {
         int x = pos.getMinBlockX() + dx;
         int z = pos.getMinBlockZ() + dz;
         ChunkAccess chunk = loadedChunkOrNull(level, x >> 4, z >> 4);
+        ChunkPlan original = chunk == null ? null : CHUNK_PROGRESS.getOrDefault(level, Map.of()).get(chunk.getPos());
 
         if (progress.haloScan == null) {
             if (chunk == null) {
@@ -850,7 +897,19 @@ public final class ChunkSmoothing {
                 progress.haloColumn++;
                 return;
             }
-            progress.haloScan = HaloColumnScan.start(progress.natural[hx][hz] - 2, level.getMinBuildHeight());
+            int naturalStart = progress.natural[hx][hz] - 2;
+            int scanTop = Math.min(naturalStart, progress.sectionMaxY == Integer.MAX_VALUE
+                    ? naturalStart : progress.sectionMaxY + CaveTransitionMath.NEIGHBOR_TOLERANCE);
+            int scanBottom = Math.max(level.getMinBuildHeight(), progress.sectionMinY == Integer.MIN_VALUE
+                    ? level.getMinBuildHeight() : progress.sectionMinY - CaveTransitionMath.NEIGHBOR_TOLERANCE - 1);
+            if (scanTop < scanBottom) {
+                progress.halo[hx][hz] = List.of();
+                progress.haloColumn++;
+                return;
+            }
+            boolean prevSolid = scanTop == naturalStart
+                    || originalSolid(chunk, original, new BlockPos(x, scanTop + 1, z));
+            progress.haloScan = new HaloColumnScan.State(scanTop, scanBottom, prevSolid, new ArrayList<>());
             return;
         }
 
@@ -859,7 +918,7 @@ public final class ChunkSmoothing {
         // batched within one section and charged to the first half of this tick's shared time
         // window (see HaloColumnScan.stepBatched and TickWriteBudget.readTimeRemains).
         HaloColumnScan.StepOutcome outcome = HaloColumnScan.stepBatched(progress.haloScan, chunk != null,
-                yy -> isSolidGround(chunk.getBlockState(probe.setY(yy))),
+                yy -> originalSolid(chunk, original, probe.setY(yy)),
                 () -> tickBudget.readTimeRemains(System.nanoTime()));
         if (outcome.finished() != null) {
             progress.halo[hx][hz] = outcome.finished();
@@ -868,6 +927,12 @@ public final class ChunkSmoothing {
         } else {
             progress.haloScan = outcome.next();
         }
+    }
+
+    private static boolean originalSolid(ChunkAccess chunk, ChunkPlan original, BlockPos pos) {
+        Boolean before = original == null || original.originalSolidity.isEmpty()
+                ? null : original.originalSolidity.get(pos.asLong());
+        return before != null ? before : isSolidGround(chunk.getBlockState(pos));
     }
 
     /**
@@ -951,7 +1016,7 @@ public final class ChunkSmoothing {
      * DEFERRED}, which only reactivates on a LATER {@code ChunkEvent.Load} -- one that never comes
      * for a chunk that simply stays loaded, stranding its smoothing forever. The listener's active
      * queue now gates on this method instead: "still a live position, worth attempting" is enough
-     * to let {@link #smooth}'s own {@code startChunk} retry logic handle "not FULL yet" the same
+     * to let {@link #smoothSection}'s own {@code startChunk} retry logic handle "not FULL yet" the same
      * way it already handles any other not-done-yet chunk -- resumed on a later tick via the same
      * active queue, never parked.
      */
@@ -1015,12 +1080,17 @@ public final class ChunkSmoothing {
                 }
             }
             Transition center = own.get(transitionIndex);
+            if (!progress.owns(center.topSolidY())) return ColumnSweep.StepOutcome.ADVANCE;
             long key = ((long) col << 32) | (transitionIndex & 0xffffffffL);
             boolean wasPending = progress.deferredInterior.containsKey(key);
             AppliedWrite[] applied = new AppliedWrite[1];
             ColumnSweep.StepOutcome outcome = smoothTransition(level, chunk, pos, x, z, dx, dz, around, transitionIndex,
                     center, tickBudget, write -> applied[0] = write);
             if (applied[0] != null) {
+                if (progress.plan != null && applied[0].landed()) {
+                    progress.plan.originalSolidity.putIfAbsent(applied[0].pos().asLong(),
+                            isSolidGround(applied[0].before()));
+                }
                 interiorWriteObserver.accept(applied[0]);
             }
             noteBorderDeferral(level, pos, dx, dz, progress, key, wasPending, x, z, center, outcome, applied[0]);
@@ -1066,9 +1136,9 @@ public final class ChunkSmoothing {
         DeferredWriteEvents.Write write = applied == null ? DeferredWriteEvents.Write.NONE
                 : applied.landed() ? DeferredWriteEvents.Write.LANDED : DeferredWriteEvents.Write.REJECTED;
         DeferredWriteEvents.Event event = DeferredWriteEvents.classify(wasPending, outcome, write);
-        if (event == DeferredWriteEvents.Event.NONE || !SmoothSlopesMod.LOGGER.isDebugEnabled()) {
-            return;
-        }
+        if (event == DeferredWriteEvents.Event.NONE) return;
+        observeDeferredEvent(level, pos, dx, dz, x, center.topSolidY(), z, center.ceiling(), event.name());
+        if (!SmoothSlopesMod.LOGGER.isDebugEnabled()) return;
         String kind = center.ceiling() ? "ceiling" : "floor";
         int y = center.topSolidY();
         switch (event) {
@@ -1087,6 +1157,14 @@ public final class ChunkSmoothing {
             case NONE -> { }
         }
     }
+
+    /**
+     * Command-free, no-op observation seam. The separate QA fixture may observe the exact
+     * already-classified deferred write event without depending on rotating log files. This
+     * method never influences scheduling, block state or readiness.
+     */
+    private static void observeDeferredEvent(ServerLevel level, ChunkPos pos, int dx, int dz,
+            int x, int y, int z, boolean ceiling, String event) { }
 
     /** Clamps a halo offset (-1..16) back into this chunk's own 0..15 range, for the unloaded-neighbour fallback. */
     private static int clampToChunk(int offset) {
@@ -1281,10 +1359,7 @@ public final class ChunkSmoothing {
         for (int a = 0; a < 3; a++) {
             for (int b = 0; b < 3; b++) {
                 List<Transition> neighbor = transitionsAround[a][b];
-                Integer neighborOriented = null;
-                if (index < neighbor.size() && neighbor.get(index).ceiling() == ceiling) {
-                    neighborOriented = CaveTransitionMath.orient(neighbor.get(index).topSolidY(), ceiling) + 1;
-                }
+                Integer neighborOriented = CaveTransitionMath.nearestOriented(neighbor, ceiling, center.topSolidY());
                 around[a][b] = CaveTransitionMath.neighborOrDefault(neighborOriented, centerOriented);
             }
         }

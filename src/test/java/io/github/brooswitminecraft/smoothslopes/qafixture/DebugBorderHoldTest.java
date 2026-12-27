@@ -103,4 +103,41 @@ class DebugBorderHoldTest {
             DebugBorderHold.forget(nextOverworld);
         }
     }
+    @Test
+    void exactCohortCountsOnlyArtificiallyHeldReadyAndActuallyLandedIdentities() {
+        DebugBorderHold.holdAll(overworld);
+        // One real ready-held transition, repeated event is deduplicated.
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, false, "DEFERRED", true, true);
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, false, "DEFERRED", true, true);
+        // Real unavailable neighbor, no synthetic hold, wrong level, and outside sample.
+        DebugBorderHold.observe(overworld, 4002, -20, 4002, false, "DEFERRED", true, false);
+        DebugBorderHold.observe(overworld, 4003, -20, 4002, false, "DEFERRED", false, true);
+        DebugBorderHold.observe(nether, 4004, -20, 4002, false, "DEFERRED", true, true);
+        DebugBorderHold.observe(overworld, 4159, -20, 4002, false, "DEFERRED", true, true);
+        assertEquals(new DebugBorderHold.CohortSummary(1,0,0,false),
+                DebugBorderHold.cohort(overworld,4000,4000,4127,4127));
+        DebugBorderHold.release(overworld);
+        // Other work, wrong orientation, or failed/no-op never counts as applied.
+        DebugBorderHold.observe(overworld, 4002, -20, 4002, false, "APPLIED", false, false);
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, true, "APPLIED", false, false);
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, false, "NOT_APPLIED", false, false);
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, false, "RESOLVED_WITHOUT_WRITE", false, false);
+        assertEquals(new DebugBorderHold.CohortSummary(1,0,0,true),
+                DebugBorderHold.cohort(overworld,4000,4000,4127,4127));
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, false, "APPLIED", false, false);
+        DebugBorderHold.observe(overworld, 4001, -20, 4002, false, "APPLIED", false, false);
+        assertEquals(new DebugBorderHold.CohortSummary(1,0,1,true),
+                DebugBorderHold.cohort(overworld,4000,4000,4127,4127));
+    }
+
+    @Test
+    void earlyLandIsExplicitAndNewHoldResetsCohort() {
+        DebugBorderHold.holdAll(overworld);
+        DebugBorderHold.observe(overworld,0,10,0,false,"DEFERRED",true,true);
+        DebugBorderHold.observe(overworld,0,10,0,false,"APPLIED",false,false);
+        assertEquals(new DebugBorderHold.CohortSummary(1,1,0,false), DebugBorderHold.cohort(overworld,0,0,15,15));
+        DebugBorderHold.release(overworld);
+        DebugBorderHold.holdAll(overworld);
+        assertEquals(new DebugBorderHold.CohortSummary(0,0,0,false), DebugBorderHold.cohort(overworld,0,0,15,15));
+    }
 }

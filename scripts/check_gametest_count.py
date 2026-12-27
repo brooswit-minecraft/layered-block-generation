@@ -25,7 +25,7 @@ class RuntimeEvidenceError(ValueError):
     """The GameTest log cannot prove a complete, non-trivial run."""
 
 
-EXPECTED_REQUIRED_TEST_COUNT = 7  # smoothMaterialsResolves.../structureAdjustBoundingBoxVanillaBehaviorStaysAsExpected
+EXPECTED_REQUIRED_TEST_COUNT = 8  # includes selectedSectionWritesItsCaveBeforeDeeperSection
 # MINECRAFT-619 dropped a third test, smoothSurfaceFeatureIsRegistered: this mod no longer
 # registers a worldgen Feature at all (worldgen smoothing now runs from a runtime chunk-load
 # hook instead, so it reaches untagged custom/private-dimension biomes too), so there is nothing

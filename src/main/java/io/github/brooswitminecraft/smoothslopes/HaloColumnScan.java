@@ -10,7 +10,7 @@ import io.github.brooswitminecraft.smoothslopes.UndergroundTransitionScan.Transi
 
 /**
  * MINECRAFT-630 review (showstopper): a halo column's own scan can now span many
- * {@link ChunkSmoothing#smooth} calls -- many real ticks -- one Y examined at a time (see
+ * {@link ChunkSmoothing#smoothSection} calls -- many real ticks -- one Y examined at a time (see
  * {@link UndergroundTransitionScan#step}). A BORDER halo column's neighbour chunk, confirmed
  * loaded only at the moment that column's scan STARTED, can unload again before the column's next
  * Y-slice; reading it anyway would force the exact synchronous server-level chunk load this mod's
