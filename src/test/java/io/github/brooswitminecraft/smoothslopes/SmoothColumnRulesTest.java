@@ -1,6 +1,10 @@
 package io.github.brooswitminecraft.smoothslopes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -10,13 +14,35 @@ import io.github.brooswitminecraft.smoothslopes.SmoothColumnRules.TopKind;
 import io.github.brooswitminecraft.smoothslopes.SurfaceSmoother.Cell;
 
 /**
- * Exercises the exact decision {@link ChunkSmoothing#smoothColumn} calls into — not a parallel
+ * Exercises the exact decision {@link ChunkSmoothing#stepSurfaceColumn} calls into — not a parallel
  * reimplementation of it. {@code belowOccludes} stands in for "solid support," true for both stone and a
  * full snow block underneath a thin snow layer: this decision never distinguishes between them, which is
  * why {@link #snowOverStoneAndSnowOverSnowBlockBehaveIdentically} asserts that directly.
  */
 class SmoothColumnRulesTest {
     private static final int SURFACE = 70;
+
+    @Test
+    void risesCheckAboveTheNewLayerEvenWhenItsCellIsAir() {
+        int top = SURFACE - 1;
+        var water = Map.of(SURFACE + 1, "water");
+        var lava = Map.of(top, "lava");
+        for (Outcome rise : new Outcome[] {Outcome.RISE, Outcome.RISE_WITH_GRASS_CONVERSION,
+                Outcome.RISE_WITH_SNOW_CONVERSION}) {
+            assertTrue(SmoothColumnRules.layerBlocked(rise, top, SURFACE, -64, 320, water::containsKey));
+            assertFalse(SmoothColumnRules.layerBlocked(rise, top, SURFACE, -64, 320, y -> false));
+        }
+        assertTrue(SmoothColumnRules.layerBlocked(Outcome.RISE, top, top - 1, -64, 320, lava::containsKey));
+        assertFalse(SmoothColumnRules.layerBlocked(Outcome.RISE, top, top - 1, -64, 320, y -> y == top - 2));
+    }
+
+    @Test
+    void partialDropsCheckAboveTheOriginalTopEvenOnCeilings() {
+        int top = SURFACE - 1;
+        assertTrue(SmoothColumnRules.layerBlocked(Outcome.DROP_TO_PARTIAL, top, top - 1, -64, 320, y -> y == SURFACE));
+        assertFalse(SmoothColumnRules.layerBlocked(Outcome.DROP_TO_PARTIAL, top, SURFACE, -64, 320, y -> false));
+        assertFalse(SmoothColumnRules.layerBlocked(Outcome.DROP_TO_EMPTY, top, SURFACE, -64, 320, y -> true));
+    }
 
     @Test
     void snowCoveredColumnRisingConvertsTheSnowToAFullBlockFirst() {

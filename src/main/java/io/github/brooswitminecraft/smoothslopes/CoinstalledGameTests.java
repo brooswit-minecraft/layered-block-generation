@@ -1,13 +1,22 @@
 package io.github.brooswitminecraft.smoothslopes;
 
+import java.util.Arrays;
+import java.util.List;
+
 import io.github.brooswitminecraft.layeredslopes.LayeredBlock;
 import io.github.brooswitminecraft.layeredslopes.LayeredSlopesMod;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.BuiltinStructures;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -59,6 +68,258 @@ public final class CoinstalledGameTests {
                 "the real inflation must be exactly 12 blocks on each side, per Structure.adjustBoundingBox");
         helper.assertTrue(mineshaftAdjusted.equals(piece),
                 "a mineshaft declares no terrain adaptation, so adjustBoundingBox must be a true no-op");
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-630 review: a production-path regression for the no-load-path fix. {@code
+     * ChunkSmoothing.loadedChunkOrNull} is the exact method {@code stepHaloColumn} and {@code
+     * startChunk}'s border reads now resolve a neighbour chunk through -- the earlier bug was a
+     * {@code hasChunk} check followed by a SEPARATE, force-capable {@code level.getBlockState}/
+     * {@code getChunk} call, which a pure unit test (no real level) cannot exercise at all. This
+     * calls the real method, against a real {@link ServerLevel}, on a chunk coordinate this
+     * GameTest world never touches, and proves it both returns {@code null} for a genuinely
+     * unloaded chunk AND never forces that chunk to load as a side effect of merely checking --
+     * the exact regression a forcing read (like the old {@code hasChunk}-then-{@code
+     * getBlockState} pair) would fail.
+     */
+    @GameTest(template = "flat_platform")
+    public static void loadedChunkOrNullNeverForcesAChunkToLoad(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        // Far enough from this GameTest's own tiny structure area that nothing in this boot --
+        // worldgen, the structure's own placement, or anything else -- ever touches it.
+        int farChunkX = 100_000;
+        int farChunkZ = 100_000;
+        helper.assertFalse(level.hasChunk(farChunkX, farChunkZ), "sanity: the far chunk must start unloaded");
+
+        ChunkAccess result = ChunkSmoothing.loadedChunkOrNull(level, farChunkX, farChunkZ);
+
+        helper.assertTrue(result == null, "loadedChunkOrNull must return null for a chunk that isn't loaded");
+        helper.assertFalse(level.hasChunk(farChunkX, farChunkZ),
+                "the far chunk must STILL be unloaded after the call -- checking it must never force it to load");
+        helper.succeed();
+    }
+
+    /** The companion positive case: a chunk that IS loaded (this test's own structure chunk) must resolve to a real, readable reference. */
+    @GameTest(template = "flat_platform")
+    public static void loadedChunkOrNullResolvesAnAlreadyLoadedChunkToTheRealOne(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        int chunkX = origin.getX() >> 4;
+        int chunkZ = origin.getZ() >> 4;
+        helper.assertTrue(level.hasChunk(chunkX, chunkZ), "sanity: this test's own structure chunk must already be loaded");
+
+        ChunkAccess result = ChunkSmoothing.loadedChunkOrNull(level, chunkX, chunkZ);
+
+        helper.assertTrue(result != null, "loadedChunkOrNull must resolve an already-loaded chunk, not return null");
+        helper.assertTrue(result.getBlockState(origin).equals(level.getBlockState(origin)),
+                "the resolved chunk must read the same real block state the level itself reports");
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-630 review (comment 58503/58504/58510): the string-only {@code ColumnSweepTest}
+     * pins the general "revalidate before converting" pattern, but never executes the real
+     * production decision in {@link ChunkSmoothing#stepSurfaceColumn} against real {@link
+     * BlockState}s. This drives that exact method directly for a RISE_WITH_GRASS_CONVERSION
+     * column: step 0 discovers the conversion and writes the rise layer; a REAL block then
+     * replaces the real grass top before the deferred second write ever runs; the resumed step
+     * must cancel the conversion -- preserving the replacement, not overwriting it -- while the
+     * column still completes.
+     */
+    @GameTest(template = "flat_platform")
+    public static void deferredGrassConversionPreservesARealReplacementInstead(GameTestHelper helper) {
+        deferredConversionPreservesARealReplacement(helper, Blocks.GRASS_BLOCK.defaultBlockState());
+    }
+
+    /** The snow-conversion companion case for {@link #deferredGrassConversionPreservesARealReplacementInstead}. */
+    @GameTest(template = "flat_platform")
+    public static void deferredSnowConversionPreservesARealReplacementInstead(GameTestHelper helper) {
+        deferredConversionPreservesARealReplacement(helper, Blocks.SNOW.defaultBlockState());
+    }
+
+    private static void deferredConversionPreservesARealReplacement(GameTestHelper helper, BlockState coveredTop) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos pos = new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4);
+        // An interior column (at least two blocks from every edge), so Sable's own border-readiness guard never enters
+        // into this test at all -- this is testing the SOURCE-STATE revalidation specifically.
+        int dx = 8;
+        int dz = 8;
+        int x = pos.getMinBlockX() + dx;
+        int z = pos.getMinBlockZ() + dz;
+        int surfaceY = origin.getY() + 2;
+        BlockPos top = new BlockPos(x, surfaceY - 1, z);
+
+        // A real, hand-placed column: solid below, the covered top, open above -- regardless of
+        // whatever this template's own terrain happens to be at this position.
+        level.setBlock(top.below(), Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(top, coveredTop, 2);
+        level.setBlock(top.above(), Blocks.AIR.defaultBlockState(), 2);
+
+        // A uniform natural-height window except this one column, 1 block lower than its
+        // neighbours -- per SurfaceSmoother's own math this yields a RISE outcome with a partial
+        // fill, which combined with the grass/snow top above gives exactly a *_CONVERSION outcome.
+        int[][] natural = new int[18][18];
+        for (int[] row : natural) {
+            Arrays.fill(row, surfaceY + 1);
+        }
+        natural[dx + 1][dz + 1] = surfaceY;
+
+        // Every other column in this chunk is structure-protected (free, no-op) so the very next
+        // real work ChunkSmoothing.stepSurfaceColumn does is this one column, deterministically.
+        int x0 = pos.getMinBlockX();
+        int z0 = pos.getMinBlockZ();
+        List<StructureBounds> structures = List.of(
+                new StructureBounds(x0, z0, x - 1, z0 + 15),
+                new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
+                new StructureBounds(x, z0, x, z - 1),
+                new StructureBounds(x, z + 1, x, z0 + 15));
+
+        ChunkSmoothing.ChunkProgress progress = new ChunkSmoothing.ChunkProgress(natural, structures);
+        TickWriteBudget budget = new TickWriteBudget(10);
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        helper.assertTrue(chunk != null, "sanity: this test's own structure chunk must already be loaded");
+
+        int col = dx * 16 + dz;
+        for (int i = 0; i <= col; i++) {
+            ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
+        }
+
+        helper.assertTrue(level.getBlockState(top.above()).getBlock() instanceof LayeredBlock,
+                "step 0 must have written the real rise layer above the real top block");
+        helper.assertTrue(level.getBlockState(top).equals(coveredTop),
+                "sanity: step 0 must not have touched top itself yet -- only top.above()");
+
+        // A player or another mod replaces the real top block before the deferred second write runs.
+        BlockState replacement = Blocks.OBSIDIAN.defaultBlockState();
+        level.setBlock(top, replacement, 2);
+
+        helper.assertTrue(progress.surfaceNeedsSecondWrite[col], "the rise must queue a conversion");
+        int remaining = budget.remaining();
+        // Protected columns still take turns. Drain them before asserting on the resumed lane.
+        for (int i = 0; i < 256 && !progress.surfaceDone(); i++) {
+            ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
+        }
+        helper.assertTrue(progress.surfaceDone(), "the pending conversion must finish, not defer");
+        helper.assertTrue(budget.remaining() == remaining, "cancelling must not spend a write");
+        helper.assertTrue(level.getBlockState(top).equals(replacement),
+                "the real replacement must be preserved -- the stale conversion must never overwrite it");
+        helper.succeed();
+    }
+
+    /**
+     * MINECRAFT-630 live-QA follow-up: proves, against real blocks and the real interior-pass code
+     * ({@link ChunkSmoothing#stepInteriorColumn} through {@code smoothTransition} and {@code
+     * borderNeighboursReady}), that a deep cave-floor write on a chunk edge waits while a
+     * neighbouring chunk isn't ready for Sable, writes nothing and spends nothing while it waits,
+     * and then writes exactly once after the neighbour becomes ready.
+     *
+     * <p>The column is one block in from the -x edge (local x = 1). Sable reads two blocks out
+     * from every write, so that column needs chunk x-1 even though its own face neighbours don't
+     * leave the chunk; before {@link SableReach} it wasn't guarded at all. A GameTest can't control
+     * when a real neighbour's ticket-level future completes, so this swaps {@link
+     * ChunkSmoothing#neighbourReadiness} for the one synchronous call and restores it after.
+     */
+    @GameTest(template = "flat_platform")
+    public static void deepBorderFloorWaitsForItsNeighbourThenWritesOnce(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos origin = helper.absolutePos(BlockPos.ZERO);
+        ChunkPos pos = new ChunkPos(origin.getX() >> 4, origin.getZ() >> 4);
+        int dx = 1;
+        int dz = 8;
+        int x = pos.getMinBlockX() + dx;
+        int z = pos.getMinBlockZ() + dz;
+        int floorY = level.getMinBuildHeight() + 8;
+        BlockPos top = new BlockPos(x, floorY, z);
+        BlockPos open = top.above();
+
+        // A real deep cave floor: solid support and top, open space above.
+        level.setBlock(top.below(), Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(top, Blocks.STONE.defaultBlockState(), 2);
+        level.setBlock(open, Blocks.AIR.defaultBlockState(), 2);
+        level.setBlock(open.above(), Blocks.AIR.defaultBlockState(), 2);
+
+        // Every surrounding floor one block higher, so the real smoothing math gives a partial RISE
+        // into the open block above this floor.
+        int x0 = pos.getMinBlockX();
+        int z0 = pos.getMinBlockZ();
+        List<StructureBounds> structures = List.of(
+                new StructureBounds(x0, z0, x - 1, z0 + 15),
+                new StructureBounds(x + 1, z0, x0 + 15, z0 + 15),
+                new StructureBounds(x, z0, x, z - 1),
+                new StructureBounds(x, z + 1, x, z0 + 15));
+        ChunkSmoothing.ChunkProgress progress = new ChunkSmoothing.ChunkProgress(new int[18][18], structures);
+        for (int hx = 0; hx < 18; hx++) {
+            for (int hz = 0; hz < 18; hz++) {
+                progress.halo[hx][hz] = List.of(new UndergroundTransitionScan.Transition(false, floorY + 1));
+            }
+        }
+        progress.halo[dx + 1][dz + 1] = List.of(new UndergroundTransitionScan.Transition(false, floorY));
+
+        LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
+        helper.assertTrue(chunk != null, "sanity: this test's own structure chunk must already be loaded");
+        TickWriteBudget budget = new TickWriteBudget(10);
+
+        int blockedX = pos.x - 1;
+        int blockedZ = pos.z;
+        boolean[] neighbourReady = {false};
+        int[] askedAboutNeighbour = {0};
+        List<ChunkSmoothing.AppliedWrite> writes = new java.util.ArrayList<>();
+        java.util.function.Consumer<ChunkSmoothing.AppliedWrite> previousObserver = ChunkSmoothing.interiorWriteObserver;
+        ChunkSmoothing.interiorWriteObserver = writes::add;
+        ChunkSmoothing.NeighbourReadiness previous = ChunkSmoothing.neighbourReadiness;
+        ChunkSmoothing.neighbourReadiness = (l, chunkX, chunkZ) -> {
+            if (chunkX == blockedX && chunkZ == blockedZ) {
+                askedAboutNeighbour[0]++;
+                return neighbourReady[0];
+            }
+            return true;
+        };
+        try {
+            // Protected columns finish; the edge column defers and the sweep stops.
+            for (int i = 0; i < 300 && ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget); i++) {
+                // keep stepping
+            }
+            helper.assertTrue(askedAboutNeighbour[0] > 0,
+                    "a write at local x = 1 must check chunk x-1, which Sable reads two blocks out");
+            helper.assertFalse(progress.interiorWork.allDone(), "the edge floor must stay pending, not be skipped");
+            helper.assertTrue(level.getBlockState(open).isAir(), "nothing may be written while the neighbour isn't ready");
+            helper.assertTrue(budget.remaining() == 10, "a deferred write must not spend budget");
+            helper.assertTrue(writes.isEmpty(), "no write may run while the neighbour isn't ready");
+            helper.assertTrue(progress.deferredInterior.size() == 1
+                            && progress.deferredInterior.values().iterator().next()
+                                    .equals(new PendingTransitions.Pending(x, floorY, z, false)),
+                    "the status report must see exactly this floor waiting, at its own position");
+
+            // A later attempt with the neighbour still unavailable changes nothing.
+            helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
+                    "with only the blocked edge left, a step must report no progress");
+            helper.assertTrue(level.getBlockState(open).isAir(), "still nothing written while the neighbour isn't ready");
+
+            neighbourReady[0] = true;
+            helper.assertTrue(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
+                    "once the neighbour is ready the pending floor must write");
+            BlockState written = level.getBlockState(open);
+            helper.assertTrue(written.getBlock() instanceof LayeredBlock,
+                    "the resumed write must place a real layered block above the floor");
+            helper.assertTrue(progress.interiorWork.allDone(), "the floor's lane must complete after its one write");
+            helper.assertTrue(progress.deferredInterior.isEmpty(), "a written floor must no longer be reported as waiting");
+            helper.assertTrue(budget.remaining() == 9, "exactly one write must be spent");
+            helper.assertTrue(writes.size() == 1, "exactly one write must actually run, not just a cursor advance");
+            ChunkSmoothing.AppliedWrite applied = writes.get(0);
+            helper.assertTrue(applied.pos().equals(open), "a floor RISE must write the open block above the floor");
+            helper.assertTrue(applied.before().isAir() && applied.after().equals(written) && applied.landed(),
+                    "the recorded write must go from air to the layered block the chunk now holds");
+
+            helper.assertFalse(ChunkSmoothing.stepInteriorColumn(level, chunk, pos, progress, budget),
+                    "nothing is left to do after the resumed write");
+            helper.assertTrue(budget.remaining() == 9 && level.getBlockState(open).equals(written) && writes.size() == 1,
+                    "the resumed write must happen exactly once");
+        } finally {
+            ChunkSmoothing.neighbourReadiness = previous;
+            ChunkSmoothing.interiorWriteObserver = previousObserver;
+        }
         helper.succeed();
     }
 }
