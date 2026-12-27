@@ -12,6 +12,7 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 public final class SmoothSlopesConfig {
     public static final ModConfigSpec SPEC;
     public static final ModConfigSpec.BooleanValue WORLDGEN_SMOOTHING;
+    public static final ModConfigSpec.BooleanValue CLEAR_SHORT_GRASS;
 
     static {
         Boolean legacyValue = LegacyConfigMigration.readLegacyWorldgenSmoothing(
@@ -28,6 +29,11 @@ public final class SmoothSlopesConfig {
                         + "Extracted from Dynamic Terrain (MINECRAFT-500): if this server previously had Dynamic Terrain's own "
                         + "worldgenSmoothing explicitly set to false, that choice is carried over as this key's default on first write.")
                 .define("worldgenSmoothing", migratedDefault);
+        CLEAR_SHORT_GRASS = builder
+                .comment("Where smoothing newly generated ground moves it by a quarter block or more, remove the short grass "
+                        + "standing on it. Turned off, the ground under every tuft keeps its old height, which leaves "
+                        + "grassy hills bumpy. Every other plant always keeps its ground as it is.")
+                .define("clearShortGrass", true);
         SPEC = builder.build();
     }
 

@@ -14,6 +14,7 @@ import java.util.function.Predicate;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
@@ -85,6 +86,16 @@ public final class SmoothSlopesListener {
         SectionSchedule queue = PENDING.computeIfAbsent(serverLevel, l -> new SectionSchedule());
         Map<ChunkPos, Set<SectionSchedule.Section>> waiting = DEFERRED.get(serverLevel);
         Set<SectionSchedule.Section> returning = waiting == null ? null : waiting.remove(pos);
+        Set<Integer> unfinished = Set.of();
+        if (SmoothSlopesConfig.WORLDGEN_SMOOTHING.get()) {
+            if (event.isNewChunk()) ChunkSmoothing.rememberNaturalHeights(serverLevel, event.getChunk());
+            else unfinished = ChunkSmoothing.unfinishedSurface(serverLevel, event.getChunk());
+        } else {
+            ChunkSmoothing.surfaceFinished(event.getChunk());
+        }
+        // A chunk saved before its new surface was smoothed goes on where it stopped: its natural
+        // surface only. An existing chunk without such a record is never queued.
+        for (int y : unfinished) queue.addNew(new SectionSchedule.Section(pos.x, y, pos.z), true);
         if (!event.isNewChunk() && returning == null) return;
 
         // Only the event's own chunk is read; never ask the level for a neighbour or wait on FULL.
@@ -103,6 +114,14 @@ public final class SmoothSlopesListener {
         }
         if (returning != null)
             returning.forEach(section -> queue.addNew(section, surfaceHints.contains(section.y())));
+    }
+
+    public static void onBlockPlaced(BlockEvent.EntityPlaceEvent event) {
+        if (event.getLevel() instanceof ServerLevel level) ChunkSmoothing.noteEdit(level, event.getPos());
+    }
+
+    public static void onBlockBroken(BlockEvent.BreakEvent event) {
+        if (event.getLevel() instanceof ServerLevel level) ChunkSmoothing.noteEdit(level, event.getPos());
     }
 
     /** Whether this chunk has smoothing queued or parked. For tests: an existing chunk never has. */

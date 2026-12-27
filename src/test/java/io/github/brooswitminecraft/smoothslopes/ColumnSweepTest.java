@@ -20,9 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * make safe progress while it is pending, and once its own dependency becomes ready it resumes
  * and completes exactly once.
  *
- * <p>MINECRAFT-630 review (comment 58484): also the surface pass's own RISE_WITH_GRASS_CONVERSION/
- * RISE_WITH_SNOW_CONVERSION two-write column -- see {@link
- * #aTwoWriteColumnDefersJustItsSecondWriteWhenReadinessIsLostAndNeverReplaysTheFirst}.
+ * <p>The surface pass no longer splits a column over two steps (see {@link RaiseAndConvertTest});
+ * the tests of lanes with several steps below hold for the underground pass.
  */
 class ColumnSweepTest {
 
@@ -93,39 +92,37 @@ class ColumnSweepTest {
 
     private static void checkSnowResume(String arrivingFluid, int expectedConversions) {
         int target = 8 * 16 + 8;
-        boolean[] pending = new boolean[256];
-        ColumnSweep sweep = new ColumnSweep(256, lane -> pending[lane] ? 2 : 1);
+        ColumnSweep sweep = new ColumnSweep(256, lane -> 1);
         TickWriteBudget budget = new TickWriteBudget(2);
         String[] cover = { "" };
+        boolean[] ready = { false };
+        int[] raises = { 0 };
         int[] conversions = { 0 };
         ColumnSweep.Step step = (lane, index) -> {
             if (lane != target) {
                 return ColumnSweep.StepOutcome.ADVANCE;
             }
-            if (index == 0) {
-                assertFalse(pending[lane], "rise replayed");
-                pending[lane] = true;
-                budget.consume(1);
-                return ColumnSweep.StepOutcome.ADVANCE;
+            assertEquals(0, index);
+            if (!cover[0].isEmpty()) {
+                return ColumnSweep.StepOutcome.ADVANCE; // no layer into a fluid
             }
-            assertEquals(1, index);
-            return SmoothColumnRules.resumeConversion(true, true, () -> !cover[0].isEmpty(),
-                    budget, () -> true, () -> conversions[0]++);
+            return SmoothColumnRules.raiseAndConvert(budget, () -> ready[0],
+                    () -> raises[0]++, () -> cover[0].isEmpty(), () -> conversions[0]++);
         };
 
-        for (int i = 0; i <= target; i++) {
-            assertTrue(sweep.tryStep(step));
+        for (int i = 1; i < 256; i++) {
+            assertTrue(sweep.tryStep(step), "every other column goes on");
         }
-        assertTrue(pending[target]);
+        assertFalse(sweep.tryStep(step), "only the waiting column is left");
+        assertFalse(sweep.allDone(), "the column must still be pending");
+        assertEquals(0, raises[0], "and nothing of it written");
         cover[0] = arrivingFluid;
-        for (int i = target + 1; i < 256; i++) {
-            assertTrue(sweep.tryStep(step));
-        }
-        assertFalse(sweep.allDone(), "conversion must still be pending");
+        ready[0] = true;
         assertTrue(sweep.tryStep(step), arrivingFluid);
         assertTrue(sweep.allDone(), arrivingFluid);
         assertEquals(expectedConversions, conversions[0], arrivingFluid);
-        assertEquals(1 - expectedConversions, budget.remaining(), arrivingFluid);
+        assertEquals(expectedConversions, raises[0], arrivingFluid);
+        assertEquals(2 - 2 * expectedConversions, budget.remaining(), arrivingFluid);
     }
 
     @Test
@@ -247,14 +244,10 @@ class ColumnSweepTest {
     }
 
     /**
-     * MINECRAFT-630 review (comment 58484): the explicitly required production-path regression for
-     * the surface pass's own RISE_WITH_GRASS_CONVERSION/RISE_WITH_SNOW_CONVERSION two-write column
-     * -- {@code ChunkSmoothing.stepSurfaceColumn} grows a lane from 1 step to 2
-     * ({@code surfaceNeedsSecondWrite}, read lazily by {@code stepCount} right after step 0
-     * returns) the same way this test does, so this drives the real growth mechanism. Answers the
-     * review's exact question: if readiness is lost after the first write, the second write defers
-     * (no write, no advance) rather than happening unconditionally, and resumes -- writing exactly
-     * once, never replaying the first -- once readiness returns.
+     * MINECRAFT-630 review (comment 58484): a lane whose step count grows from 1 to 2 while it
+     * runs. If readiness is lost after the first write, the second write defers (no write, no
+     * advance) rather than happening unconditionally, and resumes -- writing exactly once, never
+     * replaying the first -- once readiness returns.
      */
     @Test
     void aTwoWriteColumnDefersJustItsSecondWriteWhenReadinessIsLostAndNeverReplaysTheFirst() {

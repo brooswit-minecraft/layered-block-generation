@@ -198,14 +198,11 @@ public final class CoinstalledGameTests {
     }
 
     /**
-     * MINECRAFT-630 review (comment 58503/58504/58510): the string-only {@code ColumnSweepTest}
-     * pins the general "revalidate before converting" pattern, but never executes the real
-     * production decision in {@link ChunkSmoothing#stepSurfaceColumn} against real {@link
-     * BlockState}s. This drives that exact method directly for a RISE_WITH_GRASS_CONVERSION
-     * column: step 0 discovers the conversion and writes the rise layer; a REAL block then
-     * replaces the real grass top before the deferred second write ever runs; the resumed step
-     * must cancel the conversion -- preserving the replacement, not overwriting it -- while the
-     * column still completes.
+     * MINECRAFT-630 review (comment 58503/58504/58510): drives {@link
+     * ChunkSmoothing#stepSurfaceColumn} against real {@link BlockState}s for a
+     * RISE_WITH_GRASS_CONVERSION column. With one write left the column is deferred with nothing of
+     * it written; a REAL block then replaces the real grass top; the column's later turn must
+     * preserve the replacement, not overwrite it, while the column still completes.
      */
     @GameTest(template = "flat_platform")
     public static void deferredGrassConversionPreservesARealReplacementInstead(GameTestHelper helper) {
@@ -257,34 +254,31 @@ public final class CoinstalledGameTests {
                 new StructureBounds(x, z + 1, x, z0 + 15));
 
         ChunkSmoothing.ChunkProgress progress = new ChunkSmoothing.ChunkProgress(natural, structures);
-        TickWriteBudget budget = new TickWriteBudget(10);
+        TickWriteBudget budget = new TickWriteBudget(1);
         LevelChunk chunk = (LevelChunk) ChunkSmoothing.loadedChunkOrNull(level, pos.x, pos.z);
         helper.assertTrue(chunk != null, "sanity: this test's own structure chunk must already be loaded");
 
-        int col = dx * 16 + dz;
-        for (int i = 0; i <= col; i++) {
+        for (int i = 0; i < 600; i++) {
             ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
         }
+        helper.assertTrue(!progress.surfaceDone() && budget.remaining() == 1, "the conversion must wait for two writes");
+        helper.assertTrue(level.getBlockState(top.above()).isAir() && level.getBlockState(top).equals(coveredTop),
+                "a waiting column must have neither of its two writes");
 
-        helper.assertTrue(level.getBlockState(top.above()).getBlock() instanceof LayeredBlock,
-                "step 0 must have written the real rise layer above the real top block");
-        helper.assertTrue(level.getBlockState(top).equals(coveredTop),
-                "sanity: step 0 must not have touched top itself yet -- only top.above()");
-
-        // A player or another mod replaces the real top block before the deferred second write runs.
+        // A player or another mod replaces the real top block before the column's turn.
         BlockState replacement = Blocks.OBSIDIAN.defaultBlockState();
         level.setBlock(top, replacement, 2);
 
-        helper.assertTrue(progress.surfaceNeedsSecondWrite[col], "the rise must queue a conversion");
+        budget.reset(10);
         int remaining = budget.remaining();
-        // Protected columns still take turns. Drain them before asserting on the resumed lane.
         for (int i = 0; i < 256 && !progress.surfaceDone(); i++) {
             ChunkSmoothing.stepSurfaceColumn(level, chunk, pos, progress, budget);
         }
-        helper.assertTrue(progress.surfaceDone(), "the pending conversion must finish, not defer");
+        helper.assertTrue(progress.surfaceDone(), "the pending column must finish, not defer");
         helper.assertTrue(budget.remaining() == remaining, "cancelling must not spend a write");
         helper.assertTrue(level.getBlockState(top).equals(replacement),
-                "the real replacement must be preserved -- the stale conversion must never overwrite it");
+                "the real replacement must be preserved -- a stale conversion must never overwrite it");
+        helper.assertTrue(level.getBlockState(top.above()).isAir(), "and no layer may be left over it");
         helper.succeed();
     }
 
